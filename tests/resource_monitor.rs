@@ -141,4 +141,11 @@ while time.monotonic() < end:
     until(&mut monitor, &first, 3, |snapshot| {
         snapshot.status == Status::Idle
     });
+
+    second.write(b"exec sleep 10\n".to_vec()).unwrap();
+    let replacement = until(&mut monitor, &second, 4, |snapshot| {
+        snapshot.status == Status::Active && snapshot.processes.iter().any(|p| p.name == "sleep")
+    });
+    assert_eq!(replacement.processes.len(), 1);
+    assert_eq!(replacement.group, Some(replacement.processes[0].id.pid));
 }

@@ -253,18 +253,18 @@ impl Collector {
                 .filter(owned)
                 .collect()
         };
-        let interactive_root = if group == leader.id.pid {
-            request.target.interactive
+        let group_leader = if group == leader.id.pid {
+            Some(&leader)
         } else {
-            stats
-                .iter()
-                .find(|stat| stat.id.pid == group)
-                .is_some_and(|stat| {
-                    is_shell(&stat.name)
-                        && procfs::command_line(stat.id.pid)
-                            .is_some_and(|args| interactive_args(&args))
-                })
+            stats.iter().find(|stat| stat.id.pid == group)
         };
+        // exec can replace the original shell while preserving its PID,
+        // start tick and process group. Check what is actually running.
+        let interactive_root = group_leader.is_some_and(|stat| {
+            (stat.id != request.target.leader || request.target.interactive)
+                && is_shell(&stat.name)
+                && procfs::command_line(stat.id.pid).is_some_and(|args| interactive_args(&args))
+        });
         let current = members(&stats, group, interactive_root);
         // A group with no surviving identity cannot safely inherit the last
         // sample's rates, peak or totals even if its numeric PGID matches.
@@ -272,6 +272,28 @@ impl Collector {
             self.reset_workload(Some(group));
         }
         self.member_ids = current;
+        let same_foreground = || {
+            Self::anchor(request.target)
+                .is_some_and(|end| end.foreground == leader.foreground && end.tty == leader.tty)
+        };
+        if interactive_root
+            && self.member_ids.len() == 1
+            && group_leader
+                .is_some_and(|root| root.state == 'S' && self.member_ids.contains(&root.id))
+        {
+            // The idle shell needs discovery, but there are no metrics to read.
+            self.previous.clear();
+            self.last_sample = None;
+            self.total_read = None;
+            self.total_write = None;
+            self.peak_resident = None;
+            return if same_foreground() {
+                Snapshot::empty(Status::Idle, self)
+            } else {
+                self.reset_workload(None);
+                Snapshot::empty(Status::Unavailable, self)
+            };
+        }
 
         let stats = stats
             .into_iter()
@@ -383,26 +405,11 @@ impl Collector {
                 },
             );
         }
-        if !Self::anchor(request.target)
-            .is_some_and(|end| end.foreground == leader.foreground && end.tty == leader.tty)
-        {
+        if !same_foreground() {
             self.reset_workload(None);
             return Snapshot::empty(Status::Unavailable, self);
         }
-        let [only] = snapshot.processes.as_slice() else {
-            return self.aggregate(snapshot, next);
-        };
-        if interactive_root && only.id.pid == group && only.state == 'S' {
-            // Retain the discovery cache while idle, but discard rate baselines.
-            self.previous.clear();
-            self.last_sample = None;
-            self.total_read = None;
-            self.total_write = None;
-            self.peak_resident = None;
-            Snapshot::empty(Status::Idle, self)
-        } else {
-            self.aggregate(snapshot, next)
-        }
+        self.aggregate(snapshot, next)
     }
 
     fn aggregate(&mut self, mut snapshot: Snapshot, next: HashMap<ProcessId, Sample>) -> Snapshot {
