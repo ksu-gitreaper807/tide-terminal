@@ -1,3 +1,4 @@
+use crate::resource_sidebar::{MonitorView, Sidebar};
 use crate::theme::{self, ACCENT, BG, CHROME, CURSOR, DANGER, INK, Icon, MUTED, WARNING};
 use alacritty_terminal::{term::TermMode, vte::ansi::CursorShape};
 use anyhow::{Context, Result};
@@ -84,6 +85,7 @@ pub fn launch(mut options: UiOptions) -> Result<()> {
 }
 
 struct Pane {
+    resource_sidebar: bool,
     notification: Option<(u64, String)>,
     command_started: Option<(u64, Instant)>,
     completed_notice: Option<u64>,
@@ -196,6 +198,7 @@ struct CloseRequest {
 }
 
 struct App {
+    monitor: MonitorView,
     notifications: tide_terminal::notifications::Notifications,
     config: Config,
     config_checked: Instant,
@@ -276,6 +279,7 @@ impl App {
         };
         let wake = cc.egui_ctx.clone();
         let mut app = Self {
+            monitor: MonitorView::default(),
             notifications: tide_terminal::notifications::Notifications::new(move || {
                 wake.request_repaint()
             }),
@@ -432,6 +436,7 @@ impl App {
             self.config.animation_duration(),
         );
         self.panes.push(Pane {
+            resource_sidebar: self.config.resource_monitor.visible,
             notification: None,
             command_started: None,
             completed_notice: None,
@@ -882,6 +887,14 @@ impl App {
                     consume_binding(i, &keys.close_window),
                 )
             });
+        if !self.modal_open()
+            && ctx.input_mut(|input| {
+                consume_binding(input, &self.config.keybindings.resource_monitor)
+            })
+            && let Some(pane) = self.panes.get_mut(self.active)
+        {
+            pane.resource_sidebar = !pane.resource_sidebar;
+        }
         if quit {
             self.request_close(CloseTarget::Window, ctx);
             return;
@@ -962,7 +975,7 @@ impl App {
                     clip.max.y = clip.top() + 48. * reveal;
                     ui.set_clip_rect(clip);
                     ui.spacing_mut().item_spacing.x = 8.;
-                    let tab_width = (ctx.screen_rect().width() - 312.).max(100.);
+                    let tab_width = (ctx.screen_rect().width() - 348.).max(100.);
                     ui.set_width(tab_width);
                     if (self.tab_view_width - tab_width).abs() > 1. {
                         self.scroll_active_tab = true;
@@ -1177,6 +1190,12 @@ impl App {
                                 if track(&mut self.qa_rects, "append", glass_text_button(ui, "Append", 66.).on_hover_text(format!("Append &&, process captured output with |, or append to a file with >> · {}", self.config.keybindings.append))).clicked() { self.show_append(); }
                                 if track(&mut self.qa_rects, "history", glass_text_button(ui, "History", 66.).on_hover_text(format!("Search command history · {}", self.config.keybindings.history))).clicked() {
                                     self.append_open = false; self.history_open = true; self.history_focus = true; self.run_open = false; self.settings = false; self.load_history();
+                                }
+                                if let Some(pane) = self.panes.get_mut(self.active) {
+                                    let action = if pane.resource_sidebar { "Hide resource monitor" } else { "Show resource monitor" };
+                                    if track(&mut self.qa_rects, "resource_monitor_toggle", glass_icon_button(ui, Icon::Monitor, &format!("{action} · {}", self.config.keybindings.resource_monitor))).clicked() {
+                                        pane.resource_sidebar = !pane.resource_sidebar;
+                                    }
                                 }
                                 if track(&mut self.qa_rects, "settings", glass_icon_button(ui, Icon::Settings, &format!("Settings · {}", self.config.keybindings.settings) )).clicked() {
                                     self.append_open = false; self.settings = !self.settings; self.run_open = false; self.history_open = false;
@@ -2296,6 +2315,36 @@ impl eframe::App for App {
             focus_terminal(ctx, terminal_input_id(pane.session.id));
         }
         self.toolbar(ctx, reveal);
+        let monitor_pane = self
+            .panes
+            .get_mut(self.active)
+            .filter(|pane| pane.resource_sidebar);
+        self.monitor.update(
+            ctx,
+            monitor_pane.as_ref().map(|pane| &pane.session),
+            &self.config.resource_monitor,
+        );
+        if let Some(pane) = monitor_pane {
+            let toolbar_bottom = self
+                .qa_rects
+                .get("action_panel")
+                .map_or(0., |rect| rect.bottom());
+            let (response, close) = Sidebar::show(
+                ctx,
+                pane.session.id,
+                self.monitor.data(),
+                toolbar_bottom,
+                &self.config.resource_monitor,
+                self.config.terminal_colors(),
+            );
+            self.qa_rects.insert("resource_monitor".into(), response);
+            if close {
+                pane.resource_sidebar = false;
+                self.monitor
+                    .update(ctx, None, &self.config.resource_monitor);
+                ctx.request_repaint();
+            }
+        }
         self.terminal(ctx);
         self.dialogs(ctx);
         // egui keeps modal layers and hit-test data from the previous pass.
@@ -2347,6 +2396,7 @@ impl eframe::App for App {
                         "selection":view.selection.map(|s|[[s.start.line.0,s.start.column.0 as i32],[s.end.line.0,s.end.column.0 as i32]]),
                         "mouse_reporting":view.mode.intersects(TermMode::MOUSE_MODE)})
                 }),
+                "resource_monitor":self.monitor.qa_snapshot(),
                 "pane_transition":self.panes.get(self.active).map(|pane| pane.visibility)})
             .to_string();
             if value != self.last_qa {

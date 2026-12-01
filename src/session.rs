@@ -182,6 +182,7 @@ pub struct Session {
     wake: Waker,
     selection: Option<PathBuf>,
     processes: Arc<Mutex<crate::processes::SessionProcesses>>,
+    monitor_target: crate::monitor::Target,
 }
 
 fn setup_command(options: &Options) -> Result<(CommandBuilder, Option<tempfile::TempDir>)> {
@@ -436,6 +437,10 @@ impl Session {
                     .context("Could not track terminal processes (Linux pidfds required)");
             }
         };
+        let monitor_target = crate::monitor::Target {
+            leader: processes.lock().unwrap().leader_id(),
+            interactive: matches!(options.launch, Launch::Shell { .. }),
+        };
         let worker_processes = processes.clone();
         let writer = AsyncWriter::new(pair.master.take_writer()?);
         let stderr_writer = AsyncWriter::new(stderr_pair.master.take_writer()?);
@@ -540,6 +545,7 @@ impl Session {
             wake,
             selection,
             processes,
+            monitor_target,
         })
     }
     pub fn write(&self, bytes: impl Into<Vec<u8>>) -> Result<()> {
@@ -576,6 +582,9 @@ impl Session {
     }
     pub fn selection_text(&self) -> Option<String> {
         self.state.lock().unwrap().terminal.selection_to_string()
+    }
+    pub fn monitor_target(&self) -> crate::monitor::Target {
+        self.monitor_target
     }
     pub fn is_running(&self) -> bool {
         self.state.lock().unwrap().running

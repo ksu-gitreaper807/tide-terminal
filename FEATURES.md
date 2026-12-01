@@ -1,5 +1,7 @@
 # Tide Terminal — salient features
 
+- Inspect the foreground workload with a per-tab resource sidebar for CPU, memory, disk I/O and the process tree. Toggle it from the toolbar or with Ctrl+Shift+M.
+
 - **Native Rust terminal emulator for Linux**, backed by a real PTY and the Alacritty terminal core.
 - **Configurable GPU rendering**, defaulting to the iGPU, with explicit integrated/discrete/automatic/software choices in Settings or `gui --gpu`. Intel ADL GT2/Vulkan is the validated hardware; software CI checks are labelled separately.
 - **Bash, Zsh and Fish support**, including existing shell configuration and native Fish suggestions or bundled Bash/Zsh suggestion integrations.

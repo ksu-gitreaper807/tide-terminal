@@ -19,6 +19,7 @@ install -Dm644 -- "$TIDE_PACKAGE_SOURCE/packaging/tide-terminal.1" "$TIDE_PACKAG
 for document in README.md FEATURES.md config.example.toml; do
     install -Dm644 -- "$TIDE_PACKAGE_SOURCE/$document" "$TIDE_PACKAGE_DEST/usr/share/doc/tide-terminal/$document"
 done
+install -Dm644 -- "$TIDE_PACKAGE_SOURCE/docs/resource-monitor.md" "$TIDE_PACKAGE_DEST/usr/share/doc/tide-terminal/docs/resource-monitor.md"
 install -Dm644 -- "$TIDE_PACKAGE_SOURCE/packaging/README.md" "$TIDE_PACKAGE_DEST/usr/share/doc/tide-terminal/packaging/README.md"
 install -Dm644 -- "$TIDE_PACKAGE_SOURCE/LICENSE" "$TIDE_PACKAGE_DEST/usr/share/licenses/tide-terminal/LICENSE"
 mkdir -p -- "$TIDE_PACKAGE_DEST/usr/share/tide-terminal/vendor"

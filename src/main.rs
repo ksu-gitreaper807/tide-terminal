@@ -16,6 +16,8 @@ mod timer;
 #[cfg(feature = "desktop")]
 mod gpu;
 #[cfg(feature = "desktop")]
+mod resource_sidebar;
+#[cfg(feature = "desktop")]
 mod theme;
 #[cfg(feature = "desktop")]
 mod ui;

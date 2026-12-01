@@ -5,6 +5,7 @@ pub mod capture;
 pub mod config;
 pub mod graphics_startup;
 pub mod history;
+pub mod monitor;
 #[cfg(feature = "desktop")]
 pub mod notifications;
 pub mod observer;

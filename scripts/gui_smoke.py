@@ -30,6 +30,8 @@ def main():
     parser.add_argument("--notifications-only", action="store_true")
     parser.add_argument("--config-only", action="store_true")
     parser.add_argument("--memory-only", action="store_true")
+    parser.add_argument("--monitor-only", action="store_true")
+    parser.add_argument("--monitor-benchmark", action="store_true")
     parser.add_argument("--run-input-only", action="store_true")
     parser.add_argument("--focus-only", action="store_true")
     parser.add_argument("--titles-only", action="store_true")
@@ -45,9 +47,9 @@ def main():
     parser.add_argument("--eza-binary", type=Path)
     parser.add_argument("--icons-only", action="store_true")
     args = parser.parse_args()
-    if args.backend == "wayland" and (not (args.scroll_selection_only or args.notifications_only) or not args.kwin_input_helper
+    if args.backend == "wayland" and (not (args.scroll_selection_only or args.notifications_only or args.monitor_only or args.monitor_benchmark) or not args.kwin_input_helper
                                       or os.environ.get("WAYLAND_DISPLAY") != "tide-qa-test"):
-        parser.error("Wayland selection checks require --scroll-selection-only, --kwin-input-helper and the isolated tide-qa-test compositor")
+        parser.error("Native Wayland checks require a focused test, --kwin-input-helper and the isolated tide-qa-test compositor")
     if args.btop_only and not args.btop_binary:
         parser.error("--btop-only requires --btop-binary")
     if args.icons_only and not args.eza_binary:
@@ -961,6 +963,200 @@ def main():
             assert stdout_file.read_text()=="Hello\nbeta\nHello\nbeta\n"
             results["gui_cli_nested_timer_preserves_original_capture"]="passed"
 
+        def check_resource_monitor():
+            import shlex
+            import shutil
+            import statistics
+
+            panel = 'resource_monitor'
+            toggle = 'resource_monitor_toggle'
+            def monitor():
+                return ui_state().get(panel) or {}
+            def visible():
+                return panel in ui_state().get('ui', {})
+            def cols():
+                return ui_state()['terminal_view']['cols']
+            def submit(command):
+                index = len(records())
+                text(command + '\n', interval=.015)
+                return index
+            def completed(index):
+                return wait(lambda: event_after(index, lambda e: e['event'] == 'command_ended' and e['code'] == 0),
+                            'monitor fixture command completes')
+            def check_pty_columns():
+                dimensions = scratch / 'pty-dimensions'
+                completed(submit('stty size > ' + shlex.quote(str(dimensions))))
+                rows, columns = map(int, dimensions.read_text().split())
+                assert rows > 0 and columns == cols(), (rows, columns, cols())
+
+            assert not visible() and not monitor(), 'monitor starts hidden'
+            full_cols = cols()
+            click(toggle)
+            wait(lambda: visible() and cols() < full_cols and monitor().get('status') == 'idle',
+                 'toolbar opens monitor, idle state and terminal resize')
+            left, top, _, bottom = ui_state()['ui'][panel]
+            origin_x, origin_y = content_origin()
+            scale = 1 if args.backend == 'wayland' else ui_state()['scale']
+            x, y = origin_x + round(left * scale), origin_y + round((top + bottom) / 2 * scale)
+            narrow_cols = cols()
+            inject(d, X.MotionNotify, x=x, y=y); d.sync(); time.sleep(.1)
+            inject(d, X.ButtonPress, 1); d.sync(); time.sleep(.1)
+            inject(d, X.MotionNotify, x=x-round(28*scale), y=y); d.sync(); time.sleep(.15)
+            inject(d, X.ButtonRelease, 1); d.sync()
+            wait(lambda: cols() < narrow_cols, 'dragging sidebar edge resizes terminal')
+            narrow_cols = cols()
+            check_pty_columns()
+
+            fixture = scratch / 'monitor-fixture.py'
+            fixture.write_text('import time\nmemory = bytearray(48 * 1024 * 1024)\n'
+                               'for i in range(0, len(memory), 4096): memory[i] = 1\n'
+                               'end = time.monotonic() + 25\n'
+                               'while time.monotonic() < end: sum(memory[:100000])\n')
+            submit('python3 ' + shlex.quote(str(fixture)) + ' | cat')
+            active = wait(lambda: monitor() if monitor().get('status') == 'active'
+                          and (monitor().get('processes') or 0) >= 2
+                          and (monitor().get('cpu') or 0) > 0
+                          and (monitor().get('rss') or 0) >= 48 * 1024 * 1024 else None,
+                          'CPU, memory and foreground pipeline appear')
+            screenshot('resource-monitor.png')
+            tab_count = len(ui_state()['tabs'])
+            index = len(records())
+            key('t', ('Control_L', 'Shift_L'))
+            wait(lambda: len(ui_state()['tabs']) == tab_count + 1 and not visible() and not monitor(),
+                 'new tab has independent hidden monitor')
+            wait(lambda: any(r.get('pane') == tab_count and r.get('event', {}).get('event') == 'prompt'
+                             for r in records()[index:]), 'second monitor shell ready')
+            key('m', ('Control_L', 'Shift_L'))
+            other = wait(lambda: monitor() if monitor().get('status') == 'idle' else None,
+                         'shortcut opens monitor for second shell')
+            assert other['session'] != active['session']
+            close_fixture_tab()
+            wait(lambda: visible() and monitor().get('group') == active['group'] and cols() == narrow_cols,
+                 'first tab restores visibility and foreground group')
+            key('c', ('Control_L',))
+            wait(lambda: monitor().get('status') == 'idle', 'interrupt returns monitor to idle')
+            key('m', ('Control_L', 'Shift_L'))
+            wait(lambda: not visible() and not monitor() and cols() == full_cols,
+                 'hiding the monitor restores terminal columns')
+            check_pty_columns()
+            results['gui_resource_monitor_pipeline_visibility_and_pty_resize'] = 'passed'
+
+            if not args.monitor_benchmark:
+                return
+            def proc_stats(path):
+                fields = path.read_text().rsplit(') ', 1)[1].split()
+                ticks = (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
+                return ticks, int(fields[21]) * os.sysconf('SC_PAGE_SIZE')
+            def idle_window():
+                time.sleep(.5)
+                app_stat = Path(f'/proc/{process.pid}/stat')
+                worker_stat = None
+                for task in app_stat.parent.joinpath('task').iterdir():
+                    try:
+                        if (task / 'comm').read_text().startswith('tide-resource'):
+                            worker_stat = task / 'stat'
+                            break
+                    except FileNotFoundError:
+                        continue
+                start_ticks, _ = proc_stats(app_stat)
+                start_worker = proc_stats(worker_stat)[0] if worker_stat else 0
+                start = time.monotonic()
+                time.sleep(3)
+                end_ticks, rss = proc_stats(app_stat)
+                end_worker = proc_stats(worker_stat)[0] if worker_stat else 0
+                seconds = time.monotonic() - start
+                return {'cpu_one_core_percent': 100 * (end_ticks - start_ticks) / seconds,
+                        'sampler_one_core_percent': 100 * (end_worker - start_worker) / seconds,
+                        'rss_bytes': rss}
+            def output_window():
+                elapsed = []
+                for _ in range(3):
+                    index = len(records())
+                    text("""python3 -c 'import sys; sys.stdout.write(("xxxxxxxxxxxxxxxx"+chr(10))*8192)'""", interval=.015)
+                    begin = time.monotonic()
+                    key('Return')
+                    completed(index)
+                    elapsed.append(time.monotonic() - begin)
+                return elapsed
+
+            def capture_window():
+                times = []
+                for _ in range(5):
+                    begin = time.monotonic()
+                    native_frame()
+                    times.append((time.monotonic() - begin) * 1000)
+                return times
+
+            # Warm scrollback, capture buffers and screenshot readback before
+            # comparing the two states of the same GUI process.
+            output_window()
+            capture_window()
+            hidden = idle_window()
+            hidden['output_seconds'] = output_window()
+            hidden['frame_capture_ms'] = capture_window()
+            click(toggle)
+            wait(lambda: monitor().get('status') == 'idle', 'monitor benchmark idle')
+            shown = idle_window()
+            shown['output_seconds'] = output_window()
+            submit('python3 ' + shlex.quote(str(fixture)) + ' | cat')
+            wait(lambda: monitor().get('status') == 'active', 'active benchmark workload')
+            telemetry = []
+            for _ in range(7):
+                old = monitor().get('samples', 0)
+                latest = wait(lambda: monitor() if monitor().get('samples', 0) > old else None,
+                              'next performance sample')
+                telemetry.append(latest['collector_ms'])
+            draw = capture_window()
+            active_metrics = idle_window()
+            top = shutil.which('top')
+            if top:
+                group = monitor()['group']
+                reference = subprocess.run([top, '-b', '-n', '2', '-d', '0.5', '-p', str(group)],
+                                           capture_output=True, text=True, timeout=6, check=True)
+                (args.output_dir / 'top-reference.txt').write_text(reference.stdout)
+                active_metrics['cpu_from_tide_during_top'] = monitor().get('cpu')
+            active_metrics.update(collector_ms=telemetry, collector_median_ms=statistics.median(telemetry),
+                                  frame_capture_ms=draw, output_bytes=17 * 8192)
+            key('c', ('Control_L',))
+            wait(lambda: monitor().get('status') == 'idle', 'benchmark workload stops')
+            click(toggle)
+            after_close = idle_window()
+            results['monitor_benchmark'] = {'hidden': hidden, 'visible_idle': shown,
+                                            'visible_pipeline': active_metrics, 'hidden_after_use': after_close}
+            make = shutil.which('make')
+            compiler = shutil.which('cc')
+            if make and compiler:
+                units = scratch / 'compile-units.c'
+                units.write_text('const unsigned values[] = {' + ','.join(map(str, range(180000))) + '};\n')
+                build = scratch / 'Makefile'
+                build.write_text('.PHONY: all 0 1 2 3\nall: 0 1 2 3\n'
+                                 + '0 1 2 3:\n'
+                                 + '\t@for i in 1 2 3 4 5 6; do '
+                                 + shlex.quote(compiler) + ' -O2 -c ' + shlex.quote(str(units))
+                                 + ' -o ' + shlex.quote(str(scratch)) + '/unit-$@.o || exit; done\n')
+                click(toggle)
+                wait(lambda: monitor().get('status') == 'idle', 'parallel compile benchmark ready')
+                index = submit(shlex.quote(make) + ' -j4 -f ' + shlex.quote(str(build)))
+                rows = []
+                deadline = time.monotonic() + 18
+                while time.monotonic() < deadline:
+                    reading = monitor()
+                    if reading.get('status') == 'active' and all(
+                        old['samples'] != reading['samples'] for old in rows
+                    ):
+                        rows.append(reading)
+                    if event_after(index, lambda e: e['event'] == 'command_ended'):
+                        break
+                    time.sleep(.15)
+                completed(index)
+                click(toggle)
+                results['monitor_benchmark']['parallel_compile'] = {
+                    'samples': len(rows),
+                    'max_processes': max((row['processes'] or 0 for row in rows), default=0),
+                    'max_one_core_percent': max((row['cpu'] or 0 for row in rows), default=0),
+                }
+            results['gui_resource_monitor_benchmark'] = 'passed'
+
         def check_tab_memory():
             import platform
             if not sys.platform.startswith('linux') or platform.libc_ver()[0]!='glibc':
@@ -1106,6 +1302,8 @@ def main():
                 results['native_display_backend'] = 'wayland'
                 if args.notifications_only:
                     check_notifications()
+                elif args.monitor_only or args.monitor_benchmark:
+                    check_resource_monitor()
                 else:
                     check_scrollback_selection()
                 return
@@ -1120,6 +1318,9 @@ def main():
                                   for r, g, b, a in zip(rgba[0::4], rgba[1::4], rgba[2::4], rgba[3::4])], \
                 'window manager icon differs from the Tide artwork'
             results['gui_native_window_uses_tide_icon'] = 'passed'
+            if args.monitor_only or args.monitor_benchmark:
+                check_resource_monitor()
+                return
             if args.memory_only:
                 check_tab_memory()
                 return
@@ -1158,6 +1359,7 @@ def main():
                 check_pager()
                 return
             if not args.run_input_only:
+                check_resource_monitor()
                 check_scrollback_selection()
                 check_close_protection()
                 check_chrome()

@@ -63,12 +63,21 @@ private = false
 width = 1120.0
 height = 740.0
 
+[resource_monitor]
+visible = false # Initial visibility for each new tab.
+width = 320.0 # Initial width in logical pixels. Drag the panel edge to resize it.
+sample_ms = 500
+discovery_ms = 1000
+pss = false # Reading smaps_rollup has a higher cost.
+pss_ms = 5000
+
 [keybindings] # Ctrl or Alt required; use "" to disable an action.
 new_tab = "Ctrl+Shift+T"
 run_command = "Ctrl+Shift+R"
 append = "Ctrl+Shift+A"
 history = "Ctrl+Shift+H"
 settings = "Ctrl+Shift+Comma"
+resource_monitor = "Ctrl+Shift+M"
 close_tab = "Ctrl+Shift+W"
 close_window = "Ctrl+Shift+Q" # All tabs; asks before stopping running processes.
 next_tab = "Ctrl+Tab"

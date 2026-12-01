@@ -248,6 +248,7 @@ pub enum Icon {
     Plus,
     Close,
     Settings,
+    Monitor,
     Terminal,
     Folder,
 }
@@ -265,6 +266,12 @@ pub fn icon(ui: &egui::Ui, rect: Rect, kind: Icon, color: Color32) {
         Icon::Close => {
             p.line_segment([at(-3.5, -3.5), at(3.5, 3.5)], stroke);
             p.line_segment([at(-3.5, 3.5), at(3.5, -3.5)], stroke);
+        }
+        Icon::Monitor => {
+            p.line_segment([at(-6., 5.), at(6., 5.)], stroke);
+            for (x, top) in [(-4., 1.), (0., -4.), (4., -1.)] {
+                p.line_segment([at(x, top), at(x, 5.)], stroke);
+            }
         }
         Icon::Settings => {
             for (y, knob) in [(-4., -2.), (0., 3.), (4., -1.)] {

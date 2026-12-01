@@ -43,11 +43,14 @@ Each tab shows the last command launched in that terminal, including its argumen
 | Ctrl+Tab | Switch tabs |
 | Ctrl+Shift+W | Close the current tab and its session |
 | Ctrl+Shift+Q | Close the whole window and all its tabs; confirm if processes are running |
+| Ctrl+Shift+M | Toggle the foreground workload monitor for this tab |
 | Ctrl+Shift+H | Search shared command history |
 | Ctrl+Shift+R | Open Run command |
 | Ctrl+Shift+A | Append an action to the selected tab's current or most recent command |
 | Ctrl+Shift+, | Appearance and behavior settings |
 | Ctrl-X, then Ctrl-H | Shell widget: replace the editing buffer with the first matching shared-history command |
+
+**Resource monitor.** Click the bar-chart icon or press Ctrl+Shift+M to see CPU, memory, disk I/O and an expandable process tree for the active terminal's foreground workload. Drag the sidebar's left edge to resize it. Each tab remembers its visibility and width for the life of the window. See [monitor configuration and accounting limits](docs/resource-monitor.md).
 
 History selection inserts a command into the real shell's editing buffer. It does not execute it. The integration also reserves Ctrl-X Ctrl-Y for the application's history-insertion widget. A new terminal tab is the supported way to change shells with full integration; an arbitrarily launched nested shell may only expose its native protocol capabilities.
 

@@ -88,12 +88,21 @@ group!(Window {
     width: f32 = 1120.,
     height: f32 = 740.
 });
+group!(ResourceMonitor {
+    visible: bool = false,
+    width: f32 = 320.,
+    sample_ms: u64 = 500,
+    discovery_ms: u64 = 1_000,
+    pss: bool = false,
+    pss_ms: u64 = 5_000
+});
 group!(Keybindings {
     new_tab: String = "Ctrl+Shift+T".into(),
     run_command: String = "Ctrl+Shift+R".into(),
     append: String = "Ctrl+Shift+A".into(),
     history: String = "Ctrl+Shift+H".into(),
     settings: String = "Ctrl+Shift+Comma".into(),
+    resource_monitor: String = "Ctrl+Shift+M".into(),
     close_tab: String = "Ctrl+Shift+W".into(),
     close_window: String = "Ctrl+Shift+Q".into(),
     next_tab: String = "Ctrl+Tab".into(),
@@ -114,6 +123,7 @@ pub struct Config {
     pub privacy: Privacy,
     pub window: Window,
     pub keybindings: Keybindings,
+    pub resource_monitor: ResourceMonitor,
     pub default_profile: Option<String>,
     pub profiles: BTreeMap<String, toml::Table>,
     #[serde(skip)]
@@ -311,6 +321,20 @@ impl Config {
             0.1,
             10.,
         )?;
+        let monitor = &self.resource_monitor;
+        range("resource_monitor.width", monitor.width, 220., 640.)?;
+        ensure!(
+            (250..=10_000).contains(&monitor.sample_ms),
+            "resource_monitor.sample_ms must be between 250 and 10000"
+        );
+        ensure!(
+            (250..=30_000).contains(&monitor.discovery_ms),
+            "resource_monitor.discovery_ms must be between 250 and 30000"
+        );
+        ensure!(
+            (1_000..=60_000).contains(&monitor.pss_ms),
+            "resource_monitor.pss_ms must be between 1000 and 60000"
+        );
         range("window.width", self.window.width, 640., 7680.)?;
         range("window.height", self.window.height, 420., 4320.)?;
         ensure!(

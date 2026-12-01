@@ -21,19 +21,14 @@ impl Identity {
         Self::parse(pid, &String::from_utf8_lossy(&stat))
     }
     fn parse(pid: u32, stat: &str) -> Option<Self> {
-        let (head, tail) = stat.rsplit_once(") ")?;
+        let (name, tail) = crate::monitor::procfs::stat_fields(pid, stat)?;
         let fields: Vec<_> = tail.split_whitespace().collect();
         Some(Self {
             pid,
             session: fields.get(3)?.parse().ok()?,
             started: fields.get(19)?.parse().ok()?,
             state: fields.first()?.as_bytes()[0],
-            name: head
-                .split_once('(')?
-                .1
-                .chars()
-                .filter(|c| !c.is_control())
-                .collect(),
+            name: name.chars().filter(|c| !c.is_control()).collect(),
         })
     }
     fn same_process(&self, other: &Self) -> bool {
@@ -102,6 +97,12 @@ impl SessionProcesses {
             members: BTreeMap::from([(pid, process)]),
             scanned: Instant::now(),
         })
+    }
+    pub(crate) fn leader_id(&self) -> crate::monitor::ProcessId {
+        crate::monitor::ProcessId {
+            pid: self.leader.pid,
+            started: self.leader.started,
+        }
     }
     pub(crate) fn refresh_due(&self) -> bool {
         self.scanned.elapsed() >= Duration::from_millis(250)
