@@ -11,5 +11,9 @@ pub(crate) fn with_helpers(shell: &str, command: &str) -> String {
         }
         _ => return command.into(),
     };
-    format!("{helpers}\n{command}")
+    let sudo = match Path::new(shell).file_name().and_then(|s| s.to_str()) {
+        Some("fish") => include_str!("../shell/sudo.fish"),
+        _ => include_str!("../shell/sudo.sh"),
+    };
+    format!("{helpers}\n{sudo}\n{command}")
 }

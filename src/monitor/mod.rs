@@ -1,4 +1,5 @@
 //! Read-only foreground workload sampling. This module is independent of egui.
+mod network;
 pub(crate) mod procfs;
 
 use crate::platform::elapsed_clock;
@@ -77,6 +78,9 @@ pub struct Snapshot {
     pub total_read: Option<u64>,
     pub total_write: Option<u64>,
     pub io_partial: bool,
+    pub restricted_io: bool,
+    pub nested_terminal: bool,
+    pub network: network::Snapshot,
     /// Changes whenever the foreground group or its stable identity changes.
     pub workload: u64,
     pub collect_time: Duration,
@@ -99,6 +103,9 @@ impl Snapshot {
             total_read: None,
             total_write: None,
             io_partial: false,
+            restricted_io: false,
+            nested_terminal: false,
+            network: network::Snapshot::default(),
             workload: collector.workload,
             collect_time: Duration::ZERO,
         }
@@ -111,23 +118,43 @@ fn sysconf(name: libc::c_int) -> Option<u64> {
     (result > 0).then_some(result as u64)
 }
 
-fn members(stats: &[Stat], group: u32, interactive_root: bool) -> HashSet<ProcessId> {
+fn members(
+    stats: &[Stat],
+    leader: &Stat,
+    group: u32,
+    interactive_root: bool,
+) -> HashSet<ProcessId> {
     let mut selected = HashSet::new();
     let mut parents = HashMap::<_, Vec<_>>::new();
     let mut queue = VecDeque::new();
     for stat in stats.iter().filter(|stat| stat.live()) {
         parents.entry(stat.parent).or_default().push(stat);
-        if stat.group == group && selected.insert(stat.id) {
-            queue.push_back(stat.id);
+        if stat.group == group
+            && stat.session == leader.session
+            && stat.tty == leader.tty
+            && selected.insert(stat.id)
+        {
+            queue.push_back(stat);
         }
     }
     while let Some(parent) = queue.pop_front() {
-        if interactive_root && parent.pid == group {
+        if interactive_root && parent.id.pid == group {
             continue;
         }
-        for child in parents.get(&parent.pid).into_iter().flatten() {
-            if parent.started <= child.id.started && selected.insert(child.id) {
-                queue.push_back(child.id);
+        for child in parents.get(&parent.id.pid).into_iter().flatten() {
+            let same_terminal = child.session == parent.session && child.tty == parent.tty;
+            // sudo, script and similar foreground wrappers can own a nested PTY.
+            // Admit it only through a live ancestor and a controlling session
+            // leader. Detached descendants without a terminal remain out of scope.
+            let nested_terminal = child.session == child.id.pid
+                && child.tty != 0
+                && child.foreground > 0
+                && child.tty != parent.tty;
+            if parent.id.started <= child.id.started
+                && (same_terminal || nested_terminal)
+                && selected.insert(child.id)
+            {
+                queue.push_back(child);
             }
         }
     }
@@ -155,6 +182,7 @@ struct Collector {
     total_read: Option<u64>,
     total_write: Option<u64>,
     peak_resident: Option<u64>,
+    network: network::Tracker,
     ram: Option<u64>,
     ticks: Option<u64>,
     page_size: Option<u64>,
@@ -175,6 +203,7 @@ impl Collector {
             total_read: None,
             total_write: None,
             peak_resident: None,
+            network: network::Tracker::default(),
             ram: procfs::memory_kib("/proc/meminfo", "MemTotal"),
             ticks: sysconf(libc::_SC_CLK_TCK),
             page_size: sysconf(libc::_SC_PAGESIZE),
@@ -193,6 +222,7 @@ impl Collector {
         self.total_read = None;
         self.total_write = None;
         self.peak_resident = None;
+        self.network = network::Tracker::default();
     }
 
     fn anchor(target: Target) -> Option<Stat> {
@@ -245,18 +275,19 @@ impl Collector {
                 return Snapshot::empty(Status::Unavailable, self);
             };
             self.discovery_at = Some(now);
-            all.filter(owned).collect()
+            all.collect()
         } else {
             self.member_ids
                 .iter()
                 .filter_map(|id| Stat::read(id.pid).filter(|stat| stat.id == *id))
-                .filter(owned)
                 .collect()
         };
         let group_leader = if group == leader.id.pid {
             Some(&leader)
         } else {
-            stats.iter().find(|stat| stat.id.pid == group)
+            stats
+                .iter()
+                .find(|stat| stat.id.pid == group && owned(stat))
         };
         // exec can replace the original shell while preserving its PID,
         // start tick and process group. Check what is actually running.
@@ -265,7 +296,7 @@ impl Collector {
                 && is_shell(&stat.name)
                 && procfs::command_line(stat.id.pid).is_some_and(|args| interactive_args(&args))
         });
-        let current = members(&stats, group, interactive_root);
+        let current = members(&stats, &leader, group, interactive_root);
         // A group with no surviving identity cannot safely inherit the last
         // sample's rates, peak or totals even if its numeric PGID matches.
         if !self.member_ids.is_empty() && self.member_ids.is_disjoint(&current) {
@@ -287,6 +318,7 @@ impl Collector {
             self.total_read = None;
             self.total_write = None;
             self.peak_resident = None;
+            self.network = network::Tracker::default();
             return if same_foreground() {
                 Snapshot::empty(Status::Idle, self)
             } else {
@@ -321,9 +353,10 @@ impl Collector {
             .filter(|(id, _)| !self.member_ids.contains(id))
             .map(|(_, sample)| sample.parent)
             .collect();
+        let mut sockets = network::Candidates::default();
         for stat in stats {
             let previous = self.previous.get(&stat.id);
-            let io = Io::read(stat.id.pid);
+            let (io, restricted_io) = Io::read(stat.id.pid);
             let command_line = match previous {
                 Some(sample) if !discover => sample.command_line.clone(),
                 _ => procfs::command_line(stat.id.pid),
@@ -338,17 +371,22 @@ impl Collector {
             } else {
                 None
             };
+            let descriptors = network::socket_inodes(stat.id.pid);
             // PID paths can change while reading several files. Discard the
             // entire sample for that PID on identity, tty or group changes.
             if !Stat::read(stat.id.pid).is_some_and(|checked| {
                 checked.id == stat.id
                     && checked.live()
-                    && owned(&checked)
+                    && checked.session == stat.session
+                    && checked.tty == stat.tty
                     && checked.group == stat.group
                     && checked.parent == stat.parent
             }) {
                 continue;
             }
+            snapshot.restricted_io |= restricted_io;
+            snapshot.nested_terminal |= !owned(&stat);
+            sockets.add(descriptors);
             let seconds = |value: Option<u64>| Some(value? as f64 / self.ticks? as f64);
             let cpu = previous.and_then(|p| {
                 Some(
@@ -405,6 +443,7 @@ impl Collector {
                 },
             );
         }
+        snapshot.network = self.network.sample(sockets, now);
         if !same_foreground() {
             self.reset_workload(None);
             return Snapshot::empty(Status::Unavailable, self);
@@ -615,10 +654,10 @@ mod tests {
             stat(15, 12, 15, 80, 'S'),
             stat(16, 1, 10, 110, 'Z'),
         ];
-        let ids = members(&stats, 10, false);
+        let ids = members(&stats, &stats[0], 10, false);
         assert_eq!(ids, stats[..4].iter().map(|s| s.id).collect());
         assert_eq!(
-            members(&stats, 10, true),
+            members(&stats, &stats[0], 10, true),
             stats[..2].iter().map(|s| s.id).collect()
         );
     }

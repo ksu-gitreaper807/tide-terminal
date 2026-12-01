@@ -149,3 +149,38 @@ while time.monotonic() < end:
     assert_eq!(replacement.processes.len(), 1);
     assert_eq!(replacement.group, Some(replacement.processes[0].id.pid));
 }
+
+#[test]
+fn nested_pty_includes_restricted_workload_cpu_and_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("restricted.py"),
+        r#"
+import ctypes, time
+assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0  # PR_SET_DUMPABLE
+data = bytearray(b'x') * (24 * 1024 * 1024)
+end = time.monotonic() + 9
+while time.monotonic() < end:
+    sum(data[:65536])
+"#,
+    )
+    .unwrap();
+    let session = shell(dir.path());
+    session
+        .write(b"script -q -c 'python3 restricted.py' /dev/null\n".to_vec())
+        .unwrap();
+    let mut monitor = Monitor::default();
+    let reading = until(&mut monitor, &session, 1, |snapshot| {
+        snapshot.nested_terminal
+            && snapshot.processes.iter().any(|process| {
+                process.name == "python3"
+                    && process.resident.is_some_and(|rss| rss >= 24 * 1024 * 1024)
+                    && process.cpu.is_some_and(|cpu| cpu > 0.)
+            })
+    });
+    // SAFETY: geteuid reads the current process identity and has no arguments.
+    if unsafe { libc::geteuid() } != 0 {
+        assert!(reading.restricted_io);
+    }
+    assert!(reading.network.partial || !reading.restricted_io);
+}

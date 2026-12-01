@@ -844,3 +844,65 @@ fn resize_reaches_actual_tty_and_private_runs_leave_no_database() {
     );
     assert!(!dir.path().join("should-not-exist.db").exists());
 }
+
+#[test]
+fn sudo_uses_ordered_terminal_output_and_preserves_explicit_stderr_in_each_shell() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let sudo = dir.path().join("sudo");
+    std::fs::write(&sudo, "#!/bin/sh\nif test /dev/fd/1 -ef /dev/fd/2; then printf 'SHARED_OUTPUT_TTY\\n'; fi\nprintf 'PACKAGE_SUMMARY\\n'\nprintf 'CONFIRM_INSTALL\\n' >&2\n").unwrap();
+    std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for shell in ["/bin/bash", "/bin/zsh", "/usr/bin/fish"] {
+        let mut options = Options::shell(shell, dir.path().into());
+        options.launch = Launch::Shell {
+            path: shell.into(),
+            clean: true,
+        };
+        options.private = true;
+        options.env.push((
+            "PATH".into(),
+            format!(
+                "{}:{}",
+                dir.path().display(),
+                std::env::var("PATH").unwrap()
+            ),
+        ));
+        let session = Session::spawn(options).unwrap();
+        wait(&session, Duration::from_secs(6), |event| {
+            matches!(event, Event::Prompt)
+        });
+        session.write(b"sudo\n".to_vec()).unwrap();
+        let mut output = String::new();
+        wait(&session, Duration::from_secs(5), |event| {
+            if let Event::Output { text } = event {
+                output.push_str(text);
+            }
+            matches!(event, Event::CommandEnded { code: 0, .. })
+        });
+        let summary = output.find("PACKAGE_SUMMARY").unwrap();
+        let confirmation = output.find("CONFIRM_INSTALL").unwrap();
+        assert!(output.contains("SHARED_OUTPUT_TTY"), "{shell}: {output:?}");
+        assert!(summary < confirmation, "{shell}: {output:?}");
+        wait(&session, Duration::from_secs(5), |event| {
+            matches!(event, Event::Prompt)
+        });
+        let redirected = format!(
+            "redirected-{}",
+            std::path::Path::new(shell)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+        );
+        session
+            .write(format!("sudo 2>{redirected}\n").into_bytes())
+            .unwrap();
+        let events = wait(&session, Duration::from_secs(5), |event| {
+            matches!(event, Event::CommandEnded { code: 0, .. })
+        });
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(redirected)).unwrap(),
+            "CONFIRM_INSTALL\n",
+            "{shell}: {events:?}"
+        );
+    }
+}

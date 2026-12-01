@@ -50,7 +50,7 @@ Each tab shows the last command launched in that terminal, including its argumen
 | Ctrl+Shift+, | Appearance and behavior settings |
 | Ctrl-X, then Ctrl-H | Shell widget: replace the editing buffer with the first matching shared-history command |
 
-**Resource monitor.** Click the bar-chart icon or press Ctrl+Shift+M to see CPU, memory, disk I/O and an expandable process tree for the active terminal's foreground workload. Drag the sidebar's left edge to resize it. Each tab remembers its visibility and width for the life of the window. See [monitor configuration and accounting limits](docs/resource-monitor.md).
+**Resource monitor.** Click the bar-chart icon or press Ctrl+Shift+M to see CPU, memory, disk I/O, TCP traffic and an expandable process tree for the active terminal's foreground workload. Drag the sidebar's left edge to resize it. Each tab remembers its visibility and width for the life of the window. See [monitor configuration and accounting limits](docs/resource-monitor.md).
 
 History selection inserts a command into the real shell's editing buffer. It does not execute it. The integration also reserves Ctrl-X Ctrl-Y for the application's history-insertion widget. A new terminal tab is the supported way to change shells with full integration; an arbitrarily launched nested shell may only expose its native protocol capabilities.
 

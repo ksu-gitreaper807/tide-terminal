@@ -115,3 +115,5 @@ Ctrl+Shift+Q closes the whole window through the existing process guard. The GUI
 Double-click selection stops at Unicode whitespace and retains paths, punctuation and brackets within a word. Rust checks cover wide/combining characters, soft wraps, hard newlines and scrolled history. The existing GUI selection checks also double-click words and verify exact clipboard contents; application mouse reporting still takes precedence unless Shift is held.
 
 The resource monitor coverage includes synthetic procfs parsing and a real two-session Bash pipeline with cached file reads, CPU, memory, threads, background exclusion and Ctrl+Z/fg transitions. The existing GUI job also checks the toolbar, shortcut, per-tab visibility, foreground metrics and PTY column counts. Use `--monitor-only` for the focused scenario or `--monitor-benchmark` to record timing and footprint on an isolated display.
+
+Monitor network and nested-terminal checks use local TCP traffic and a real nested PTY with a non-dumpable child. The PTY suite verifies default sudo stream ordering and explicit stderr redirection using a test command in each integrated shell.

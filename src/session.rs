@@ -251,6 +251,7 @@ fn setup_command(options: &Options) -> Result<(CommandBuilder, Option<tempfile::
                         rc.push_str("if ! declare -F ble-attach >/dev/null; then source \"$TIDE_BLE\" --noattach; fi\n");
                     }
                     rc.push_str(include_str!("../shell/bash.sh"));
+                    rc.push_str(include_str!("../shell/sudo.sh"));
                     if options.suggestions {
                         rc.push_str("\nble-attach\n");
                     }
@@ -284,13 +285,21 @@ fn setup_command(options: &Options) -> Result<(CommandBuilder, Option<tempfile::
                         rc.push_str("if (( ! $+functions[_zsh_autosuggest_start] )); then source \"$TIDE_ZSH_SUGGESTIONS\"; fi\n");
                     }
                     rc.push_str(include_str!("../shell/zsh.sh"));
+                    rc.push_str(include_str!("../shell/sudo.sh"));
                     std::fs::write(dir.path().join(".zshrc"), rc)?;
                     c.env("ZDOTDIR", dir.path());
                     c.arg("-i");
                 }
                 "fish" => {
                     let path = dir.path().join("integration.fish");
-                    std::fs::write(&path, include_str!("../shell/fish.fish"))?;
+                    std::fs::write(
+                        &path,
+                        concat!(
+                            include_str!("../shell/fish.fish"),
+                            "\n",
+                            include_str!("../shell/sudo.fish")
+                        ),
+                    )?;
                     c.env("TIDE_INTEGRATION", &path);
                     if *clean {
                         c.arg("--no-config");
@@ -414,10 +423,16 @@ impl Session {
             pixel_width: 0,
             pixel_height: 0,
         })?;
+        let shell_sets_stderr = matches!(&options.launch, Launch::Shell { path, .. }
+            if matches!(std::path::Path::new(path).file_name().and_then(|p| p.to_str()), Some("bash" | "zsh")));
+        let direct_sudo = matches!(&options.launch, Launch::Command(argv)
+            if argv.first().and_then(|program| std::path::Path::new(program).file_name())
+                .is_some_and(|name| name == "sudo"));
         let hold = split_pty::redirect(
             &mut command,
+            pair.master.as_ref(),
             stderr_pair.master.as_ref(),
-            matches!(&options.launch,Launch::Shell{path,..} if matches!(std::path::Path::new(path).file_name().and_then(|p|p.to_str()),Some("bash"|"zsh"))),
+            shell_sets_stderr || direct_sudo,
         )?;
         let mut child = pair
             .slave

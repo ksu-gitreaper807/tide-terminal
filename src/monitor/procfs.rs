@@ -114,10 +114,14 @@ impl Io {
         io
     }
 
-    pub fn read(pid: u32) -> Self {
-        fs::read_to_string(format!("/proc/{pid}/io"))
-            .map(|s| Self::parse(&s))
-            .unwrap_or_default()
+    pub fn read(pid: u32) -> (Self, bool) {
+        match fs::read_to_string(format!("/proc/{pid}/io")) {
+            Ok(text) => (Self::parse(&text), false),
+            Err(error) => (
+                Self::default(),
+                error.kind() == io::ErrorKind::PermissionDenied,
+            ),
+        }
     }
 }
 

@@ -1008,17 +1008,34 @@ def main():
             check_pty_columns()
 
             fixture = scratch / 'monitor-fixture.py'
-            fixture.write_text('import time\nmemory = bytearray(48 * 1024 * 1024)\n'
+            fixture.write_text('import socket, time\nmemory = bytearray(48 * 1024 * 1024)\n'
                                'for i in range(0, len(memory), 4096): memory[i] = 1\n'
-                               'end = time.monotonic() + 25\n'
-                               'while time.monotonic() < end: sum(memory[:100000])\n')
+                               'listener = socket.socket()\nlistener.bind(("127.0.0.1", 0))\nlistener.listen()\n'
+                               'client = socket.create_connection(listener.getsockname())\n'
+                               'peer, _ = listener.accept()\nend = time.monotonic() + 25\n'
+                               'while time.monotonic() < end:\n'
+                               '    client.sendall(b"x" * 4096)\n'
+                               '    peer.recv(4096, socket.MSG_WAITALL)\n'
+                               '    sum(memory[:100000])\n')
             submit('python3 ' + shlex.quote(str(fixture)) + ' | cat')
             active = wait(lambda: monitor() if monitor().get('status') == 'active'
                           and (monitor().get('processes') or 0) >= 2
                           and (monitor().get('cpu') or 0) > 0
-                          and (monitor().get('rss') or 0) >= 48 * 1024 * 1024 else None,
-                          'CPU, memory and foreground pipeline appear')
+                          and (monitor().get('rss') or 0) >= 48 * 1024 * 1024
+                          and monitor().get('network_sockets') == 2
+                          and (monitor().get('network_rx') or 0) > 0
+                          and (monitor().get('network_tx') or 0) > 0 else None,
+                          'CPU, memory and loopback TCP traffic for the foreground pipeline appear')
             screenshot('resource-monitor.png')
+            panel_rect = ui_state()['ui'][panel]
+            scroll_x = origin_x + round((panel_rect[0] + panel_rect[2]) / 2 * scale)
+            inject(d, X.MotionNotify, x=scroll_x, y=y)
+            for _ in range(7):
+                inject(d, X.ButtonPress, 5)
+                inject(d, X.ButtonRelease, 5)
+                d.sync()
+                time.sleep(.045)
+            screenshot('resource-monitor-network.png')
             tab_count = len(ui_state()['tabs'])
             index = len(records())
             key('t', ('Control_L', 'Shift_L'))
@@ -1040,6 +1057,7 @@ def main():
                  'hiding the monitor restores terminal columns')
             check_pty_columns()
             results['gui_resource_monitor_pipeline_visibility_and_pty_resize'] = 'passed'
+            results['gui_resource_monitor_tcp_activity'] = 'passed'
 
             if not args.monitor_benchmark:
                 return

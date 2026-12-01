@@ -23,8 +23,9 @@ pub enum ReadEvent {
 }
 pub fn redirect(
     command: &mut CommandBuilder,
+    stdout: &dyn MasterPty,
     stderr: &dyn MasterPty,
-    in_shell: bool,
+    keep_initial_stderr: bool,
 ) -> Result<File> {
     let path = stderr.tty_name().context("stderr PTY has no slave path")?;
     let hold = OpenOptions::new()
@@ -34,7 +35,10 @@ pub fn redirect(
         .open(&path)?;
     command.env("TIDE_SPLIT_CAPTURE", "1");
     command.env("TIDE_STDERR_TTY", &path);
-    if in_shell {
+    if let Some(primary) = stdout.tty_name() {
+        command.env("TIDE_PRIMARY_TTY", primary);
+    }
+    if keep_initial_stderr {
         return Ok(hold);
     }
     let argv = command.get_argv().clone();

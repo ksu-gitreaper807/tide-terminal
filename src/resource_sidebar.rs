@@ -101,6 +101,11 @@ impl MonitorView {
             "group": snapshot.and_then(|s| s.group),
             "cpu": snapshot.and_then(|s| s.cpu),
             "rss": snapshot.and_then(|s| s.resident),
+            "network_rx": snapshot.and_then(|s| s.network.received),
+            "network_tx": snapshot.and_then(|s| s.network.sent),
+            "network_sockets": snapshot.and_then(|s|s.network.sockets),
+            "nested_terminal": snapshot.is_some_and(|s|s.nested_terminal),
+            "restricted_io": snapshot.is_some_and(|s|s.restricted_io),
             "collector_ms": snapshot.map(|s| s.collect_time.as_secs_f64() * 1000.),
         })
     }
@@ -112,6 +117,8 @@ struct HistorySample {
     memory: Option<f64>,
     read: Option<f64>,
     write: Option<f64>,
+    network_rx: Option<f64>,
+    network_tx: Option<f64>,
 }
 
 #[derive(Default)]
@@ -163,6 +170,8 @@ impl SidebarData {
                 memory: snapshot.resident.map(|bytes| bytes as f64),
                 read: snapshot.io.storage_read,
                 write: snapshot.io.storage_write,
+                network_rx: snapshot.network.received,
+                network_tx: snapshot.network.sent,
             });
         }
         self.tree = ProcessTree::from_processes(&snapshot.processes);
@@ -306,7 +315,7 @@ impl Sidebar {
             .frame(
                 egui::Frame::NONE
                     .fill(fill)
-                    .inner_margin(egui::Margin::same(12)),
+                    .inner_margin(egui::Margin::same(16)),
             )
             .show(ctx, |ui| {
                 *ui.visuals_mut() = if light {
@@ -315,6 +324,7 @@ impl Sidebar {
                     egui::Visuals::dark()
                 };
                 ui.visuals_mut().override_text_color = Some(ink);
+                ui.spacing_mut().item_spacing.y = 7.;
                 ui.add_space((toolbar_bottom + 8. - ui.cursor().top()).max(0.));
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Resource monitor").strong().size(16.));
@@ -377,7 +387,7 @@ impl Sidebar {
                             ));
                         }
 
-                        ui.add_space(10.);
+                        ui.add_space(16.);
                         ui.strong("CPU");
                         ui.label(format!(
                             "{} of one core   {} of machine",
@@ -398,7 +408,7 @@ impl Sidebar {
                             |limit| percent(Some(limit)),
                         );
 
-                        ui.add_space(10.);
+                        ui.add_space(16.);
                         ui.strong("Memory");
                         ui.label(format!(
                             "{} RSS estimate   {} RAM",
@@ -429,7 +439,7 @@ impl Sidebar {
                             size,
                         );
 
-                        ui.add_space(10.);
+                        ui.add_space(16.);
                         ui.strong("Disk I/O");
                         io_values(ui, snapshot.io);
                         ui.small(format!(
@@ -437,7 +447,9 @@ impl Sidebar {
                             bytes(snapshot.total_read),
                             bytes(snapshot.total_write)
                         ));
-                        if snapshot.io_partial {
+                        if snapshot.restricted_io {
+                            ui.small("Linux restricts disk I/O details for some processes.");
+                        } else if snapshot.io_partial {
                             ui.small("I/O coverage is partial or still warming up.");
                         }
                         graph(
@@ -452,8 +464,40 @@ impl Sidebar {
                             ui.colored_label(blue, "↓ Storage read");
                             ui.colored_label(green, "↑ Storage write");
                         });
-                        ui.add_space(10.);
+                        ui.add_space(16.);
+                        ui.strong("Network · TCP");
+                        ui.small(format!(
+                            "↓ Receive {}   ↑ Send {}",
+                            throughput(snapshot.network.received),
+                            throughput(snapshot.network.sent)
+                        ));
+                        ui.small(format!(
+                            "Observed totals  ↓ {}   ↑ {}",
+                            bytes(snapshot.network.total_received),
+                            bytes(snapshot.network.total_sent)
+                        ));
+                        if let Some(sockets) = snapshot.network.sockets {
+                            ui.small(format!(
+                                "{sockets} visible TCP {}",
+                                if sockets == 1 { "socket" } else { "sockets" }
+                            ));
+                        }
+                        if snapshot.network.partial {
+                            ui.small("Some socket details are restricted or unavailable.");
+                        }
+                        graph(
+                            ui,
+                            &data.history,
+                            &[(|p| p.network_rx, blue), (|p| p.network_tx, green)],
+                            1024.,
+                            line,
+                            |limit| throughput(Some(limit)),
+                        );
+                        ui.add_space(16.);
                         ui.strong("Process tree");
+                        if snapshot.nested_terminal {
+                            ui.small("Includes the command running in a nested terminal.");
+                        }
                         for &root in &data.tree.roots {
                             data.tree.show(ui, snapshot, root, 0);
                         }
