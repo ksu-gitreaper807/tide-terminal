@@ -77,6 +77,10 @@ impl Drop for RawTerminal {
     }
 }
 pub fn terminal_size() -> Option<(u16, u16)> {
+    terminal_winsize(libc::STDIN_FILENO).map(|size| (size.ws_row, size.ws_col))
+}
+
+pub fn terminal_winsize(fd: std::os::fd::RawFd) -> Option<libc::winsize> {
     let mut size = libc::winsize {
         ws_row: 0,
         ws_col: 0,
@@ -84,11 +88,11 @@ pub fn terminal_size() -> Option<(u16, u16)> {
         ws_ypixel: 0,
     };
     // SAFETY: ioctl writes only to the supplied winsize storage.
-    if unsafe { libc::ioctl(libc::STDIN_FILENO, libc::TIOCGWINSZ, &mut size) } == 0
+    if unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut size) } == 0
         && size.ws_row > 0
         && size.ws_col > 0
     {
-        Some((size.ws_row, size.ws_col))
+        Some(size)
     } else {
         None
     }

@@ -94,7 +94,7 @@ struct Pane {
     initial_label: String,
     cursor: Option<Pos2>,
     selection_scroll_at: Instant,
-    last_size: (u16, u16),
+    last_size: (u16, u16, u16, u16),
     visibility: f32,
     mouse_down: Option<u8>,
     scroll_pixels: f32,
@@ -445,7 +445,7 @@ impl App {
             label,
             cursor: None,
             selection_scroll_at: Instant::now(),
-            last_size: (0, 0),
+            last_size: (0, 0, 0, 0),
             visibility: 0.,
             mouse_down: None,
             scroll_pixels: 0.,
@@ -1851,9 +1851,16 @@ impl App {
                 let available = ui.available_size();
                 let cols = (available.x / cell.x).floor().max(2.) as u16;
                 let rows = (available.y / cell.y).floor().max(2.) as u16;
-                if p.last_size != (rows, cols) {
-                    p.session.resize(rows, cols);
-                    p.last_size = (rows, cols);
+                // The kernel's winsize pixel fields describe the whole text
+                // area. Clients such as the preview can recover the cell aspect.
+                let scale = ctx.pixels_per_point();
+                let pixel_width = (f32::from(cols) * cell.x * scale).round() as u16;
+                let pixel_height = (f32::from(rows) * cell.y * scale).round() as u16;
+                let grid_size = (rows, cols, pixel_width, pixel_height);
+                if p.last_size != grid_size {
+                    p.session
+                        .resize_with_pixels(rows, cols, pixel_width, pixel_height);
+                    p.last_size = grid_size;
                 }
                 let (rect, _) = ui.allocate_exact_size(
                     Vec2::new(cols as f32 * cell.x, rows as f32 * cell.y),
@@ -2072,7 +2079,18 @@ impl App {
                     let pos = rect.min + Vec2::new(c.col as f32 * cell.x, c.row as f32 * cell.y);
                     let width = cell.x * if c.wide { 2. } else { 1. };
                     let color = Color32::from_rgb(c.fg[0], c.fg[1], c.fg[2]);
-                    if let Some(icon_font) =
+                    if let Some((top, height)) = match c.text.as_str() {
+                        "▀" => Some((0., cell.y * 0.5)),
+                        "▄" => Some((cell.y * 0.5, cell.y * 0.5)),
+                        "█" => Some((0., cell.y)),
+                        _ => None,
+                    } {
+                        painter.rect_filled(
+                            Rect::from_min_size(pos + Vec2::new(0., top), Vec2::new(width, height)),
+                            0.,
+                            color,
+                        );
+                    } else if let Some(icon_font) =
                         theme::terminal_icon_font(ctx, &c.text, Vec2::new(width, cell.y))
                     {
                         let galley = painter.layout_no_wrap(c.text.clone(), icon_font, color);

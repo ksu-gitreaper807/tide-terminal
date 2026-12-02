@@ -46,8 +46,9 @@ def main():
     parser.add_argument("--btop-only", action="store_true")
     parser.add_argument("--eza-binary", type=Path)
     parser.add_argument("--icons-only", action="store_true")
+    parser.add_argument("--preview-only", action="store_true")
     args = parser.parse_args()
-    if args.backend == "wayland" and (not (args.scroll_selection_only or args.notifications_only or args.monitor_only or args.monitor_benchmark) or not args.kwin_input_helper
+    if args.backend == "wayland" and (not (args.scroll_selection_only or args.notifications_only or args.monitor_only or args.monitor_benchmark or args.preview_only) or not args.kwin_input_helper
                                       or os.environ.get("WAYLAND_DISPLAY") != "tide-qa-test"):
         parser.error("Native Wayland checks require a focused test, --kwin-input-helper and the isolated tide-qa-test compositor")
     if args.btop_only and not args.btop_binary:
@@ -60,7 +61,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="tide-gui-", dir=args.work_dir) as temporary:
         scratch = Path(temporary)
         log = scratch / "events.jsonl"
-        env = os.environ.copy(); env.pop("TIDE_PROFILE", None)
+        env = os.environ.copy()
+        for name in ("TIDE_PROFILE", "TIDE_HISTORY", "TIDE_PRIVATE", "TIDE_APPEND_SOCKET", "TIDE_EXE"):
+            env.pop(name, None)
         env.pop("DISPLAY" if args.backend == "wayland" else "WAYLAND_DISPLAY", None)
         env.update(TIDE_CONFIG=str(scratch / ".tide.toml"), XDG_CONFIG_HOME=str(scratch / "config"),
                    XDG_DATA_HOME=str(scratch / "data"),
@@ -644,6 +647,58 @@ def main():
             wait(lambda: event_after(index, lambda e: e["event"] == "exited" and e["code"] == 0), "icon family gallery completes")
             screenshot("symbol-gallery.png")
             results["gui_nerd_font_family_gallery"] = "passed"
+
+        def check_image_preview():
+            import shlex
+
+            source = scratch / 'inline preview.png'
+            red, green = (231, 43, 77), (44, 216, 134)
+            Image.frombytes('RGB', (36, 4), bytes(red * 36 + green * 36) * 2).save(source)
+            clear = "printf '\\033[H\\033[2J\\033[3J'"
+            preview = shlex.quote(str(args.binary.resolve())) + ' preview --width 64 ' + shlex.quote(str(source))
+            click('terminal', .2, .4)
+
+            def command(value):
+                index = len(records())
+                text(value + '\n', interval=.015)
+                start = wait(lambda: event_after(index, lambda e: e['event'] == 'command_started'
+                                                 and e['command'] == value), 'image preview command starts')
+                run_id = start['event']['run_id']
+                end = wait(lambda: event_after(index, lambda e: e['event'] == 'command_ended'
+                                               and e['run_id'] == run_id and e['code'] == 0), 'image preview completes')
+                wait(lambda: event_after(records().index(end) + 1, lambda e: e['event'] == 'prompt'),
+                     'shell resumes after image preview')
+
+            def require_preview(filename):
+                frame = native_frame().convert('RGB')
+                state = ui_state()
+                left, top, right, bottom = state['ui']['terminal_cell']
+                scale = state['scale']
+                cell_width, height = right - left, bottom - top
+                for column in (2.05, 4.5, 10.9):
+                    x = round((left + column * cell_width) * scale)
+                    for offset, color in ((.25, red), (.75, green)):
+                        y = round((top + offset * height) * scale)
+                        assert frame.getpixel((x, y)) == color, (filename, x, y, frame.getpixel((x,y)), color)
+                frame.save(args.output_dir / filename)
+
+            command(clear + '; ' + preview)
+            require_preview('image-preview.png')
+            rows = ui_state()['terminal_view']['rows']
+            command(clear + '; ' + preview + f'; seq 1 {rows + 8}')
+            left, top, right, bottom = ui_state()['ui']['terminal']
+            origin_x, origin_y = content_origin()
+            scale = 1 if args.backend == 'wayland' else ui_state()['scale']
+            inject(d, X.MotionNotify, x=origin_x + round((left+right)*scale/2),
+                   y=origin_y + round((top+bottom)*scale/2))
+            for _ in range(35):
+                inject(d, X.ButtonPress, 4)
+                inject(d, X.ButtonRelease, 4)
+                d.sync()
+                time.sleep(.035)
+            wait(lambda: ui_state()['terminal_view']['offset'] > 0, 'preview can be reached in scrollback')
+            require_preview('image-preview-scrollback.png')
+            results['gui_image_preview_pixels_and_scrollback'] = 'passed'
 
         def check_pager():
             # A real pager opens ttyname(2) on some less versions. Wheel input
@@ -1320,6 +1375,8 @@ def main():
                 results['native_display_backend'] = 'wayland'
                 if args.notifications_only:
                     check_notifications()
+                elif args.preview_only:
+                    check_image_preview()
                 elif args.monitor_only or args.monitor_benchmark:
                     check_resource_monitor()
                 else:
@@ -1336,6 +1393,9 @@ def main():
                                   for r, g, b, a in zip(rgba[0::4], rgba[1::4], rgba[2::4], rgba[3::4])], \
                 'window manager icon differs from the Tide artwork'
             results['gui_native_window_uses_tide_icon'] = 'passed'
+            if args.preview_only:
+                check_image_preview()
+                return
             if args.monitor_only or args.monitor_benchmark:
                 check_resource_monitor()
                 return
@@ -1377,6 +1437,7 @@ def main():
                 check_pager()
                 return
             if not args.run_input_only:
+                check_image_preview()
                 check_resource_monitor()
                 check_scrollback_selection()
                 check_close_protection()

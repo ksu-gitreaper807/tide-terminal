@@ -36,6 +36,15 @@ Override the saved shell for one launch.
 .TP
 .B "gui --private"
 Disable Tide history for the session.
+.SH IMAGE PREVIEW
+.B tide-terminal preview
+.I file
+displays a local PNG, JPEG, GIF or WebP inline using truecolor cells. Animated
+files show the first frame. Use
+.B --width
+and
+.B --height
+to limit the image in terminal columns and rows. The preview stays in scrollback.
 .SH RESOURCE MONITOR
 Press Ctrl+Shift+M or click the bar-chart button to monitor the foreground
 process group in the current tab. Drag the sidebar edge to resize it.

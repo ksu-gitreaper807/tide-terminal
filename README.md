@@ -50,6 +50,8 @@ Each tab shows the last command launched in that terminal, including its argumen
 | Ctrl+Shift+, | Appearance and behavior settings |
 | Ctrl-X, then Ctrl-H | Shell widget: replace the editing buffer with the first matching shared-history command |
 
+**Image preview.** Run `tide-terminal preview "my image.png"` inside a tab. It displays PNG, JPEG, GIF and WebP files inline, using the first frame of animated files. The preview fits the current pane and stays in scrollback as colored cells. Use `--width 48` or `--height 16` to cap its size in columns or rows. File contents determine the image format. Transparent areas appear on a checkerboard.
+
 **Resource monitor.** Click the bar-chart icon or press Ctrl+Shift+M to see CPU, memory, disk I/O, TCP traffic and an expandable process tree for the active terminal's foreground workload. Drag the sidebar's left edge to resize it. Each tab remembers its visibility and width for the life of the window. See [monitor configuration and accounting limits](docs/resource-monitor.md).
 
 History selection inserts a command into the real shell's editing buffer. It does not execute it. The integration also reserves Ctrl-X Ctrl-Y for the application's history-insertion widget. A new terminal tab is the supported way to change shells with full integration; an arbitrarily launched nested shell may only expose its native protocol capabilities.

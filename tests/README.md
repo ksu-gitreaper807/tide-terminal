@@ -119,3 +119,5 @@ The resource monitor coverage includes synthetic procfs parsing and a real two-s
 Monitor network and nested-terminal checks use local TCP traffic and a real nested PTY with a non-dumpable child. The PTY suite verifies default sudo stream ordering and explicit stderr redirection using a test command in each integrated shell.
 
 Run `TIDE_TEST_SCOPE_DIRECTORY=/absolute/path/on/local-disk cargo test --test resource_monitor restricted_sudo_workload` with an unprivileged systemd user session to verify restricted procfs data falls back to real cgroup storage counters. It exercises both shell and direct PTY launches.
+
+The CLI preview smoke checks output bounds and an invalid file. The real GUI suite verifies the two sample colors in one cell and their appearance after scrolling back. Pass `--preview-only` to isolate the preview test.

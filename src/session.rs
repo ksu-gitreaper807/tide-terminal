@@ -169,7 +169,7 @@ pub struct State {
 }
 enum Control {
     Input(Vec<u8>),
-    Resize(u16, u16),
+    Resize(PtySize),
     Stop,
     Close,
 }
@@ -583,7 +583,15 @@ impl Session {
             .context("Terminal input queue is full or closed")
     }
     pub fn resize(&self, rows: u16, cols: u16) {
-        let _ = self.tx.try_send(Control::Resize(rows.max(2), cols.max(2)));
+        self.resize_with_pixels(rows, cols, 0, 0);
+    }
+    pub fn resize_with_pixels(&self, rows: u16, cols: u16, pixel_width: u16, pixel_height: u16) {
+        let _ = self.tx.try_send(Control::Resize(PtySize {
+            rows: rows.max(2),
+            cols: cols.max(2),
+            pixel_width,
+            pixel_height,
+        }));
     }
     pub fn stop(&self) {
         let _ = self.tx.try_send(Control::Stop);
@@ -1028,8 +1036,14 @@ impl Worker {
             select! {
                 recv(self.rx)->control=>match control{
                     Ok(Control::Input(bytes))=>{if self.exit.is_none(){self.clear_attention();self.state.lock().unwrap().terminal.scroll_display(alacritty_terminal::grid::Scroll::Bottom);if let Err(e)=self.write_input(&bytes){self.emit(Event::Error{message:e.to_string()});}}},
-                    Ok(Control::Resize(rows,cols))=>{
-                        let _=self.master.resize(PtySize{rows,cols,pixel_width:0,pixel_height:0});let _=self.stderr_master.resize(PtySize{rows,cols,pixel_width:0,pixel_height:0});let mut s=self.state.lock().unwrap();s.terminal.resize(terminal::Size{rows:rows as usize,cols:cols as usize});s.changed+=1;
+                    Ok(Control::Resize(size)) => {
+                        let _ = self.master.resize(size);
+                        let _ = self.stderr_master.resize(size);
+                        let mut state = self.state.lock().unwrap();
+                        state.terminal.resize(terminal::Size {
+                            rows: size.rows as usize, cols: size.cols as usize
+                        });
+                        state.changed += 1;
                     },
                     Ok(Control::Stop)=>self.request_stop("Stopped by user".into(),false),
                     Ok(Control::Close)|Err(_)=>self.request_stop("Terminal closed".into(),true),

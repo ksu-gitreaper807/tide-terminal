@@ -48,6 +48,19 @@ with tempfile.TemporaryDirectory(prefix='tide-cli-',dir=args.work_dir) as tempor
     assert done.returncode!=0 and not marker.exists()
     results['invalid_rule_rejected_before_launch']='passed'
 
+    import re
+    icon=Path(__file__).resolve().parent.parent/'assets/branding/window-icon.png'
+    preview=subprocess.run([binary,'preview','--width','8','--height','2',str(icon)],
+                           env=env,capture_output=True,timeout=5)
+    assert preview.returncode==0 and b'\x1b[48;2;' in preview.stdout,preview.stderr
+    plain=re.sub(rb'\x1b\[[0-9;]*m',b'',preview.stdout).decode()
+    assert 0<len(plain.splitlines())<=2 and all(0<len(row)<=8 for row in plain.splitlines()),plain
+    invalid=Path(temporary)/'broken.png'
+    invalid.write_bytes(b'not an image')
+    denied=subprocess.run([binary,'preview',str(invalid)],env=env,capture_output=True,timeout=5)
+    assert denied.returncode!=0 and not denied.stdout and b'Could not read image' in denied.stderr,denied
+    results['cli_image_preview_bounds_and_invalid_input']='passed'
+
     master,slave=pty.openpty();original=termios.tcgetattr(slave)
     process=subprocess.Popen(command+['--','python3','-u','-c',"import getpass;getpass.getpass('Password: ');print('CLI_PASSWORD_ACCEPTED')"],stdin=slave,stdout=slave,stderr=slave,env=env)
     transcript=bytearray();sent=False;deadline=time.monotonic()+5

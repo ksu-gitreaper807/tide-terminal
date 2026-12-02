@@ -16,6 +16,8 @@ mod timer;
 #[cfg(feature = "desktop")]
 mod gpu;
 #[cfg(feature = "desktop")]
+mod preview;
+#[cfg(feature = "desktop")]
 mod resource_sidebar;
 #[cfg(feature = "desktop")]
 mod theme;
@@ -100,6 +102,18 @@ enum Commands {
         private: bool,
         #[arg(required = true, trailing_var_arg = true)]
         command: Vec<String>,
+    },
+    /// Display a local image inline using terminal colors.
+    #[cfg(feature = "desktop")]
+    Preview {
+        /// PNG, JPEG, GIF, or WebP file.
+        image: PathBuf,
+        /// Limit the preview width in terminal columns.
+        #[arg(long, short = 'w', value_parser = clap::value_parser!(u16).range(1..=240))]
+        width: Option<u16>,
+        /// Limit the preview height in terminal rows.
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..=120))]
+        height: Option<u16>,
     },
     /// Timer shorthand: T_: 'command' : -s 1200 -rex 'PATTERN'.
     Timer(timer::TimerArgs),
@@ -197,6 +211,14 @@ fn run() -> Result<()> {
             options.notifications = notify;
             options.history = Some(history_path());
             supervise(options, json)?;
+        }
+        #[cfg(feature = "desktop")]
+        Some(Commands::Preview {
+            image,
+            width,
+            height,
+        }) => {
+            preview::run(&image, width, height)?;
         }
         Some(Commands::Timer(args)) => {
             let json = args.json;
