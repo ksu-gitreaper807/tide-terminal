@@ -1,6 +1,7 @@
 //! Read-only foreground workload sampling. This module is independent of egui.
 mod network;
 pub(crate) mod procfs;
+mod scope;
 
 use crate::platform::elapsed_clock;
 use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded};
@@ -79,6 +80,7 @@ pub struct Snapshot {
     pub total_write: Option<u64>,
     pub io_partial: bool,
     pub restricted_io: bool,
+    pub scoped_storage: Option<scope::Storage>,
     pub nested_terminal: bool,
     pub network: network::Snapshot,
     /// Changes whenever the foreground group or its stable identity changes.
@@ -104,6 +106,7 @@ impl Snapshot {
             total_write: None,
             io_partial: false,
             restricted_io: false,
+            scoped_storage: None,
             nested_terminal: false,
             network: network::Snapshot::default(),
             workload: collector.workload,
@@ -183,6 +186,7 @@ struct Collector {
     total_write: Option<u64>,
     peak_resident: Option<u64>,
     network: network::Tracker,
+    scopes: scope::Tracker,
     ram: Option<u64>,
     ticks: Option<u64>,
     page_size: Option<u64>,
@@ -204,6 +208,7 @@ impl Collector {
             total_write: None,
             peak_resident: None,
             network: network::Tracker::default(),
+            scopes: scope::Tracker::default(),
             ram: procfs::memory_kib("/proc/meminfo", "MemTotal"),
             ticks: sysconf(libc::_SC_CLK_TCK),
             page_size: sysconf(libc::_SC_PAGESIZE),
@@ -223,6 +228,7 @@ impl Collector {
         self.total_write = None;
         self.peak_resident = None;
         self.network = network::Tracker::default();
+        self.scopes = scope::Tracker::default();
     }
 
     fn anchor(target: Target) -> Option<Stat> {
@@ -319,6 +325,7 @@ impl Collector {
             self.total_write = None;
             self.peak_resident = None;
             self.network = network::Tracker::default();
+            self.scopes = scope::Tracker::default();
             return if same_foreground() {
                 Snapshot::empty(Status::Idle, self)
             } else {
@@ -444,6 +451,11 @@ impl Collector {
             );
         }
         snapshot.network = self.network.sample(sockets, now);
+        if snapshot.restricted_io {
+            snapshot.scoped_storage = self.scopes.sample(&snapshot.processes, now);
+        } else {
+            self.scopes = scope::Tracker::default();
+        }
         if !same_foreground() {
             self.reset_workload(None);
             return Snapshot::empty(Status::Unavailable, self);

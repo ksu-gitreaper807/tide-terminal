@@ -106,6 +106,7 @@ impl MonitorView {
             "network_sockets": snapshot.and_then(|s|s.network.sockets),
             "nested_terminal": snapshot.is_some_and(|s|s.nested_terminal),
             "restricted_io": snapshot.is_some_and(|s|s.restricted_io),
+            "scope_write_total": snapshot.and_then(|s|s.scoped_storage.map(|io|io.total_write)),
             "collector_ms": snapshot.map(|s| s.collect_time.as_secs_f64() * 1000.),
         })
     }
@@ -156,10 +157,11 @@ impl SidebarData {
 
     fn publish(&mut self, snapshot: Snapshot) {
         if snapshot.status != Status::Active
-            || self
-                .snapshot
-                .as_ref()
-                .is_none_or(|old| old.status != Status::Active || old.workload != snapshot.workload)
+            || self.snapshot.as_ref().is_none_or(|old| {
+                old.status != Status::Active
+                    || old.workload != snapshot.workload
+                    || old.scoped_storage.is_some() != snapshot.scoped_storage.is_some()
+            })
         {
             self.history.samples.clear();
         }
@@ -168,8 +170,12 @@ impl SidebarData {
             self.history.push(HistorySample {
                 cpu: snapshot.cpu,
                 memory: snapshot.resident.map(|bytes| bytes as f64),
-                read: snapshot.io.storage_read,
-                write: snapshot.io.storage_write,
+                read: snapshot
+                    .scoped_storage
+                    .map_or(snapshot.io.storage_read, |io| io.read),
+                write: snapshot
+                    .scoped_storage
+                    .map_or(snapshot.io.storage_write, |io| io.write),
                 network_rx: snapshot.network.received,
                 network_tx: snapshot.network.sent,
             });
@@ -441,16 +447,34 @@ impl Sidebar {
 
                         ui.add_space(16.);
                         ui.strong("Disk I/O");
-                        io_values(ui, snapshot.io);
-                        ui.small(format!(
-                            "Observed totals  ↓ {}   ↑ {}",
-                            bytes(snapshot.total_read),
-                            bytes(snapshot.total_write)
-                        ));
-                        if snapshot.restricted_io {
-                            ui.small("Linux restricts disk I/O details for some processes.");
-                        } else if snapshot.io_partial {
-                            ui.small("I/O coverage is partial or still warming up.");
+                        if let Some(storage) = snapshot.scoped_storage {
+                            let mut io = snapshot.io;
+                            io.storage_read = storage.read;
+                            io.storage_write = storage.write;
+                            io_values(ui, io);
+                            ui.small(format!(
+                                "Scope totals  ↓ {}   ↑ {}",
+                                bytes(Some(storage.total_read)),
+                                bytes(Some(storage.total_write))
+                            ));
+                            ui.small(if storage.partial {
+                                "Storage from the sudo scope · partial or warming up"
+                            } else {
+                                "Storage from the sudo scope"
+                            });
+                            ui.small("Linux still restricts some per-process I/O details.");
+                        } else {
+                            io_values(ui, snapshot.io);
+                            ui.small(format!(
+                                "Observed totals  ↓ {}   ↑ {}",
+                                bytes(snapshot.total_read),
+                                bytes(snapshot.total_write)
+                            ));
+                            if snapshot.restricted_io {
+                                ui.small("Linux restricts disk I/O details for some processes.");
+                            } else if snapshot.io_partial {
+                                ui.small("I/O coverage is partial or still warming up.");
+                            }
                         }
                         graph(
                             ui,

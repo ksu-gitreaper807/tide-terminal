@@ -184,3 +184,78 @@ while time.monotonic() < end:
     }
     assert!(reading.network.partial || !reading.restricted_io);
 }
+
+#[test]
+fn restricted_sudo_workload_uses_user_scope_storage() {
+    use std::os::unix::fs::PermissionsExt;
+    // Optional integration check needs a real user manager and a block-backed test directory.
+    let Some(location) = std::env::var_os("TIDE_TEST_SCOPE_DIRECTORY") else {
+        return;
+    };
+    let dir = tempfile::tempdir_in(location).unwrap();
+    let sudo = dir.path().join("sudo");
+    std::fs::write(&sudo, "#!/bin/sh\nexec \"$@\"\n").unwrap();
+    std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        dir.path().join("disk.py"),
+        r#"
+import ctypes, os, time
+assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0  # PR_SET_DUMPABLE
+with open("current", "wb") as f:
+    for _ in range(35):
+        f.write(os.urandom(512 * 1024))
+        f.flush()
+        os.fsync(f.fileno())
+        time.sleep(.12)
+"#,
+    )
+    .unwrap();
+
+    for direct in [false, true] {
+        let mut options = Options::shell("/bin/bash", dir.path().into());
+        options.private = true;
+        options.env.push((
+            "PATH".into(),
+            format!(
+                "{}:{}",
+                dir.path().display(),
+                std::env::var("PATH").unwrap()
+            ),
+        ));
+        options.launch = if direct {
+            Launch::Command(vec![
+                sudo.to_str().unwrap().into(),
+                "python3".into(),
+                "disk.py".into(),
+            ])
+        } else {
+            Launch::Shell {
+                path: "/bin/bash".into(),
+                clean: true,
+            }
+        };
+        let session = Session::spawn(options).unwrap();
+        if !direct {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !session.state.lock().unwrap().at_prompt {
+                assert!(Instant::now() < deadline, "shell did not reach prompt");
+                thread::sleep(Duration::from_millis(15));
+            }
+            session.write(b"sudo python3 disk.py\n".to_vec()).unwrap();
+        }
+        let mut monitor = Monitor::default();
+        let reading = until(&mut monitor, &session, 1, |reading| {
+            reading.scoped_storage.is_some_and(|disk| {
+                disk.total_write >= 512 * 1024 && disk.write.is_some_and(|rate| rate > 0.)
+            })
+        });
+        assert!(reading.restricted_io);
+        assert!(!reading.scoped_storage.unwrap().partial);
+        assert!(
+            reading
+                .processes
+                .iter()
+                .any(|p| p.name == "python3" && p.io.storage_write.is_none())
+        );
+    }
+}

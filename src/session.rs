@@ -331,6 +331,7 @@ fn setup_command(options: &Options) -> Result<(CommandBuilder, Option<tempfile::
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERM_PROGRAM", "tide-terminal");
     cmd.env("TIDE_EXE", std::env::current_exe()?);
+    cmd.env("TIDE_SUDO_SCOPE", include_str!("../shell/sudo-scope.sh"));
     if let Some(path) = &options.history {
         cmd.env("TIDE_HISTORY", path);
     }
@@ -428,6 +429,19 @@ impl Session {
         let direct_sudo = matches!(&options.launch, Launch::Command(argv)
             if argv.first().and_then(|program| std::path::Path::new(program).file_name())
                 .is_some_and(|name| name == "sudo"));
+        if direct_sudo {
+            let argv = command.get_argv_mut();
+            argv.splice(
+                ..0,
+                [
+                    "/bin/sh",
+                    "-c",
+                    include_str!("../shell/sudo-scope.sh"),
+                    "tide-sudo",
+                ]
+                .map(std::ffi::OsString::from),
+            );
+        }
         let hold = split_pty::redirect(
             &mut command,
             pair.master.as_ref(),

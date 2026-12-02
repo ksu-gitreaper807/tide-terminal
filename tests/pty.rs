@@ -849,6 +849,9 @@ fn resize_reaches_actual_tty_and_private_runs_leave_no_database() {
 fn sudo_uses_ordered_terminal_output_and_preserves_explicit_stderr_in_each_shell() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
+    let busctl = dir.path().join("busctl");
+    std::fs::write(&busctl, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&busctl, std::fs::Permissions::from_mode(0o755)).unwrap();
     let sudo = dir.path().join("sudo");
     std::fs::write(&sudo, "#!/bin/sh\nif test /dev/fd/1 -ef /dev/fd/2; then printf 'SHARED_OUTPUT_TTY\\n'; fi\nprintf 'PACKAGE_SUMMARY\\n'\nprintf 'CONFIRM_INSTALL\\n' >&2\n").unwrap();
     std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o755)).unwrap();
