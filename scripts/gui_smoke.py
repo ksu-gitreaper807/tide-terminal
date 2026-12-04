@@ -1437,6 +1437,9 @@ def main():
                 check_pager()
                 return
             if not args.run_input_only:
+                # Measure tab churn before the visual checks resize the window,
+                # change settings and allocate screenshot readback buffers.
+                check_tab_memory()
                 check_image_preview()
                 check_resource_monitor()
                 check_scrollback_selection()
@@ -1729,7 +1732,6 @@ def main():
             wait(lambda: event_after(index, lambda e: e["event"] == "command_ended" and e["code"] == 0), "preview shell command completes")
             time.sleep(.45)
             screenshot("terminal.png")
-            check_tab_memory()
             check_configuration()
             check_window_shutdown()
         finally:
