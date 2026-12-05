@@ -1,11 +1,10 @@
-//! Read block I/O counters from Tide's dedicated sudo scopes. Kernel
-//! permissions on procfs still apply to other per-process metrics.
+//! Identify Tide's dedicated sudo scopes for block I/O and TCP attribution.
 use super::Process;
 use std::{
     collections::{HashMap, HashSet},
     fs,
     os::unix::fs::MetadataExt,
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
     time::Duration,
 };
 
@@ -67,14 +66,18 @@ fn scope(text: &str) -> Option<(&Path, u32)> {
     Some((group.strip_prefix("/").ok()?, owner))
 }
 
-#[derive(Default)]
-pub(super) struct Tracker {
-    previous: HashMap<(u64, u64), Counters>,
-    when: Option<Duration>,
+struct Scope {
+    directory: PathBuf,
+    identity: (u64, u64),
 }
 
-impl Tracker {
-    pub(super) fn sample(&mut self, processes: &[Process], now: Duration) -> Option<Storage> {
+pub(super) struct Workload {
+    scopes: Vec<Scope>,
+    partial: bool,
+}
+
+impl Workload {
+    pub(super) fn read(processes: &[Process]) -> Self {
         let mut memberships = Vec::new();
         for process in processes {
             let Some(group) = fs::read_to_string(format!("/proc/{}/cgroup", process.id.pid)).ok()
@@ -90,34 +93,56 @@ impl Tracker {
                 memberships.push((path.to_owned(), owner, process.id.pid));
             }
         }
-        // Only read scopes whose launcher is still part of this workload
-        // and still belongs to that exact scope.
+        // Only use scopes whose launcher is still part of this workload and
+        // still belongs to that exact scope.
         let anchored: HashSet<_> = memberships
             .iter()
             .filter(|(_, owner, pid)| owner == pid)
             .map(|(path, _, _)| path.as_path())
             .collect();
-        let mut readings = HashMap::new();
-        let mut unreadable = false;
-        for path in &anchored {
-            let current = (|| {
-                let path = Path::new("/sys/fs/cgroup").join(path);
-                let directory = path.metadata().ok()?;
-                let counters = Counters::parse(&fs::read_to_string(path.join("io.stat")).ok()?)?;
-                Some(((directory.dev(), directory.ino()), counters))
-            })();
-            if let Some((identity, counters)) = current {
-                readings.insert(identity, counters);
-            } else {
-                unreadable = true;
-            }
-        }
-        let partial = unreadable
+        let scopes: Vec<_> = anchored
+            .iter()
+            .filter_map(|path| {
+                let directory = Path::new("/sys/fs/cgroup").join(path);
+                let metadata = directory.metadata().ok()?;
+                Some(Scope {
+                    directory,
+                    identity: (metadata.dev(), metadata.ino()),
+                })
+            })
+            .collect();
+        let partial = scopes.len() != anchored.len()
             || memberships
                 .iter()
                 .filter(|(path, _, _)| anchored.contains(path.as_path()))
                 .count()
                 != processes.len();
+        Self { scopes, partial }
+    }
+
+    pub(super) fn cgroup_ids(&self) -> impl Iterator<Item = u64> {
+        // The socket diagnostic cgroup ID is the cgroup v2 directory inode.
+        self.scopes.iter().map(|scope| scope.identity.1)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Tracker {
+    previous: HashMap<(u64, u64), Counters>,
+    when: Option<Duration>,
+}
+
+impl Tracker {
+    pub(super) fn sample(&mut self, workload: &Workload, now: Duration) -> Option<Storage> {
+        let mut readings = HashMap::new();
+        for scope in &workload.scopes {
+            if let Ok(text) = fs::read_to_string(scope.directory.join("io.stat"))
+                && let Some(counters) = Counters::parse(&text)
+            {
+                readings.insert(scope.identity, counters);
+            }
+        }
+        let partial = workload.partial || readings.len() != workload.scopes.len();
         self.update(readings, now, partial)
     }
 

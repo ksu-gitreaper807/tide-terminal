@@ -450,9 +450,18 @@ impl Collector {
                 },
             );
         }
+        let scopes = (snapshot.restricted_io || sockets.restricted)
+            .then(|| scope::Workload::read(&snapshot.processes));
+        if sockets.restricted
+            && let Some(scopes) = &scopes
+        {
+            sockets.cgroups.extend(scopes.cgroup_ids());
+        }
         snapshot.network = self.network.sample(sockets, now);
         if snapshot.restricted_io {
-            snapshot.scoped_storage = self.scopes.sample(&snapshot.processes, now);
+            snapshot.scoped_storage = scopes
+                .as_ref()
+                .and_then(|scope| self.scopes.sample(scope, now));
         } else {
             self.scopes = scope::Tracker::default();
         }

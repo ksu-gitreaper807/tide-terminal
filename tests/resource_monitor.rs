@@ -186,8 +186,12 @@ while time.monotonic() < end:
 }
 
 #[test]
-fn restricted_sudo_workload_uses_user_scope_storage() {
-    use std::os::unix::fs::PermissionsExt;
+fn restricted_sudo_workload_uses_user_scope_metrics() {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        os::unix::fs::PermissionsExt,
+    };
     // Optional integration check needs a real user manager and a block-backed test directory.
     let Some(location) = std::env::var_os("TIDE_TEST_SCOPE_DIRECTORY") else {
         return;
@@ -199,19 +203,36 @@ fn restricted_sudo_workload_uses_user_scope_storage() {
     std::fs::write(
         dir.path().join("disk.py"),
         r#"
-import ctypes, os, time
+import ctypes, os, pathlib, socket, time
 assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0  # PR_SET_DUMPABLE
-with open("current", "wb") as f:
+port = int(pathlib.Path("port").read_text())
+with open("current", "wb") as f, socket.create_connection(("127.0.0.1", port)) as conn:
     for _ in range(35):
         f.write(os.urandom(512 * 1024))
         f.flush()
         os.fsync(f.fileno())
+        conn.sendall(b'a' * 8192)
+        assert len(conn.recv(4096, socket.MSG_WAITALL)) == 4096
         time.sleep(.12)
 "#,
     )
     .unwrap();
 
     for direct in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        std::fs::write(
+            dir.path().join("port"),
+            listener.local_addr().unwrap().port().to_string(),
+        )
+        .unwrap();
+        let peer = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            while stream.read_exact(&mut [0; 8192]).is_ok() {
+                if stream.write_all(&[0; 4096]).is_err() {
+                    break;
+                }
+            }
+        });
         let mut options = Options::shell("/bin/bash", dir.path().into());
         options.private = true;
         options.env.push((
@@ -244,10 +265,15 @@ with open("current", "wb") as f:
             session.write(b"sudo python3 disk.py\n".to_vec()).unwrap();
         }
         let mut monitor = Monitor::default();
-        let reading = until(&mut monitor, &session, 1, |reading| {
+        let disk_ready = |reading: &Snapshot| {
             reading.scoped_storage.is_some_and(|disk| {
                 disk.total_write >= 512 * 1024 && disk.write.is_some_and(|rate| rate > 0.)
             })
+        };
+        let reading = until(&mut monitor, &session, 1, |reading| {
+            disk_ready(reading)
+                && reading.network.received.is_some_and(|rate| rate > 0.)
+                && reading.network.sent.is_some_and(|rate| rate > 0.)
         });
         assert!(reading.restricted_io);
         assert!(!reading.scoped_storage.unwrap().partial);
@@ -257,5 +283,12 @@ with open("current", "wb") as f:
                 .iter()
                 .any(|p| p.name == "python3" && p.io.storage_write.is_none())
         );
+        // The listening socket and the other end of the connection belong to
+        // the test process outside the sudo scope.
+        assert_eq!(reading.network.sockets, Some(1));
+        assert!(reading.network.total_received.unwrap() >= 4096);
+        assert!(reading.network.total_sent.unwrap() >= 8192);
+        drop(session);
+        peer.join().unwrap();
     }
 }

@@ -1,4 +1,4 @@
-//! Attribute Linux TCP_INFO to the workload's open socket descriptors.
+//! Attribute Linux TCP_INFO by socket inode or an anchored sudo cgroup.
 //! Socket cookies keep the delta baseline tied to the same connection.
 use std::{
     collections::{HashMap, HashSet},
@@ -29,7 +29,8 @@ pub struct Snapshot {
 #[derive(Default)]
 pub(super) struct Candidates {
     inodes: HashSet<u64>,
-    restricted: bool,
+    pub(super) cgroups: HashSet<u64>,
+    pub(super) restricted: bool,
     inspected: bool,
 }
 
@@ -81,11 +82,11 @@ impl Tracker {
         let mut values = HashMap::new();
         let mut partial = candidates.restricted;
         let mut available = candidates.inspected;
-        if !candidates.inodes.is_empty() {
-            let v4 = dump_tcp(libc::AF_INET, &candidates.inodes, &mut values);
-            let v6 = dump_tcp(libc::AF_INET6, &candidates.inodes, &mut values);
+        if !candidates.inodes.is_empty() || !candidates.cgroups.is_empty() {
+            let v4 = dump_tcp(libc::AF_INET, &candidates, &mut values);
+            let v6 = dump_tcp(libc::AF_INET6, &candidates, &mut values);
             partial |= v4.is_err() || v6.is_err();
-            available &= v4.is_ok() || v6.is_ok();
+            available = (available || !values.is_empty()) && (v4.is_ok() || v6.is_ok());
         }
         let dt = self
             .last
@@ -131,6 +132,7 @@ const DIAG_REQUEST: usize = 56; // inet_diag_req_v2
 const DIAG_MESSAGE: usize = 72; // inet_diag_msg
 const SOCK_DIAG_BY_FAMILY: u16 = 20;
 const INET_DIAG_INFO: u16 = 2;
+const INET_DIAG_CGROUP_ID: u16 = 21;
 const TCP_LISTEN: u8 = 10;
 
 fn u16_at(bytes: &[u8], offset: usize) -> Option<u16> {
@@ -155,29 +157,40 @@ fn aligned(length: usize) -> usize {
     (length + 3) & !3
 }
 
-fn tcp_info(message: &[u8], inodes: &HashSet<u64>) -> Option<(Cookie, Bytes)> {
+fn tcp_info(message: &[u8], candidates: &Candidates) -> Option<(Cookie, Bytes)> {
     // UAPI fields: idiag_inode, idiag_state and inet_diag_sockid.idiag_cookie.
     let inode = u64::from(u32_at(message, 68)?);
-    if !inodes.contains(&inode) || *message.get(1)? == TCP_LISTEN {
+    if inode == 0 || *message.get(1)? == TCP_LISTEN {
+        return None;
+    }
+    let mut belongs = candidates.inodes.contains(&inode);
+    if !belongs && candidates.cgroups.is_empty() {
         return None;
     }
     let cookie = u64_at(message, 44)?;
     let mut attrs = message.get(DIAG_MESSAGE..)?;
+    let mut bytes = None;
     while attrs.len() >= 4 {
         let length = usize::from(u16_at(attrs, 0)?);
         if length < 4 || length > attrs.len() {
             return None;
         }
-        if u16_at(attrs, 2)? & 0x3fff == INET_DIAG_INFO {
-            let info = &attrs[4..length];
-            // Linux tcp_info ABI offsets of bytes_acked and bytes_received.
-            return Some((
-                (inode, cookie),
-                Bytes {
-                    acknowledged: u64_at(info, 120)?,
-                    received: u64_at(info, 128)?,
-                },
-            ));
+        let value = &attrs[4..length];
+        match u16_at(attrs, 2)? & 0x3fff {
+            INET_DIAG_INFO => {
+                // Linux tcp_info ABI offsets of bytes_acked and bytes_received.
+                bytes = Some(Bytes {
+                    acknowledged: u64_at(value, 120)?,
+                    received: u64_at(value, 128)?,
+                });
+            }
+            INET_DIAG_CGROUP_ID => {
+                belongs |= u64_at(value, 0).is_some_and(|id| candidates.cgroups.contains(&id));
+            }
+            _ => (),
+        }
+        if belongs && let Some(bytes) = bytes {
+            return Some(((inode, cookie), bytes));
         }
         attrs = attrs.get(aligned(length)..)?;
     }
@@ -186,7 +199,7 @@ fn tcp_info(message: &[u8], inodes: &HashSet<u64>) -> Option<(Cookie, Bytes)> {
 
 fn dump_tcp(
     family: i32,
-    inodes: &HashSet<u64>,
+    candidates: &Candidates,
     values: &mut HashMap<Cookie, Bytes>,
 ) -> io::Result<()> {
     // SAFETY: socket returns a fresh descriptor owned by this function.
@@ -288,7 +301,7 @@ fn dump_tcp(
                         return Err(io::Error::other("Socket diagnostic dump interrupted"));
                     }
                     Some(SOCK_DIAG_BY_FAMILY) => {
-                        if let Some((key, counters)) = tcp_info(payload, inodes) {
+                        if let Some((key, counters)) = tcp_info(payload, candidates) {
                             values.insert(key, counters);
                         }
                     }
@@ -313,6 +326,42 @@ mod tests {
     };
 
     #[test]
+    fn attributes_sockets_only_to_matching_inodes_or_cgroups() {
+        let id = 1_u64 << 40;
+        let mut message = [0; DIAG_MESSAGE];
+        message[68..72].copy_from_slice(&42_u32.to_ne_bytes());
+        let mut info = [0; 4 + 136];
+        let info_length = info.len() as u16;
+        info[..2].copy_from_slice(&info_length.to_ne_bytes());
+        info[2..4].copy_from_slice(&INET_DIAG_INFO.to_ne_bytes());
+        info[4 + 120..4 + 128].copy_from_slice(&8_u64.to_ne_bytes());
+        info[4 + 128..4 + 136].copy_from_slice(&16_u64.to_ne_bytes());
+        let mut scope = [0; 12];
+        scope[..2].copy_from_slice(&12_u16.to_ne_bytes());
+        scope[2..4].copy_from_slice(&INET_DIAG_CGROUP_ID.to_ne_bytes());
+        scope[4..].copy_from_slice(&id.to_ne_bytes());
+        let mut candidates = Candidates {
+            cgroups: HashSet::from([id]),
+            ..Candidates::default()
+        };
+
+        for attributes in [[info.as_slice(), &scope], [scope.as_slice(), &info]] {
+            let record = [&message, attributes[0], attributes[1]].concat();
+            let ((inode, _), bytes) = tcp_info(&record, &candidates).unwrap();
+            assert_eq!((inode, bytes.acknowledged, bytes.received), (42, 8, 16));
+        }
+        let unscoped = [message.as_slice(), &info].concat();
+        assert!(tcp_info(&unscoped, &candidates).is_none());
+        candidates.cgroups = HashSet::from([id + 1]);
+        let other_scope = [&message[..], &scope, &info].concat();
+        assert!(tcp_info(&other_scope, &candidates).is_none());
+        candidates.inodes.insert(42);
+        assert!(tcp_info(&other_scope, &candidates).is_some());
+        message[1] = TCP_LISTEN;
+        assert!(tcp_info(&[message.as_slice(), &info].concat(), &candidates).is_none());
+    }
+
+    #[test]
     fn loopback_tcp_counters_track_both_directions_for_the_owned_socket() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -327,7 +376,7 @@ mod tests {
         let candidates = || Candidates {
             inodes: HashSet::from([inode]),
             inspected: true,
-            restricted: false,
+            ..Candidates::default()
         };
         let mut tracker = Tracker::default();
         assert_eq!(
