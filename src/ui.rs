@@ -39,6 +39,7 @@ pub fn launch(mut options: UiOptions) -> Result<()> {
     let startup_config = Config::load_profile(options.profile.as_deref())?;
     let gpu_mode = options.gpu.unwrap_or(startup_config.graphics.adapter);
     tide_terminal::graphics_startup::prepare(gpu_mode)?;
+    tide_terminal::platform::configure_gui_allocator();
     if let Some(path) = &options.working_directory {
         let path = path
             .canonicalize()

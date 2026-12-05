@@ -1237,9 +1237,11 @@ def main():
                 return
             while len(ui_state()['tabs'])>1:
                 close_fixture_tab()
-            def pss():
+            def memory():
                 lines=Path(f'/proc/{process.pid}/smaps_rollup').read_text().splitlines()
-                return int(next(line for line in lines if line.startswith('Pss:')).split()[1])
+                fields = dict(line.split(':', 1) for line in lines
+                              if line.startswith(('Pss:', 'Pss_Anon:')))
+                return {key: int(value.split()[0]) for key, value in fields.items()}
             def cycle():
                 for expected in range(2,9):
                     opened=len(records())
@@ -1254,13 +1256,15 @@ def main():
                 while len(ui_state()['tabs'])>1:
                     close_fixture_tab()
                 time.sleep(.6)
-                return pss()
-            warm=cycle()
-            measurements=[cycle(),cycle()]
-            # Same warmed window and same tab count; allow driver/GUI noise,
-            # but catch the former ~3 MiB retained per closed tab.
-            results['gui_tab_memory_pss_kib']={'warm':warm,'after_cycles':measurements,'allowed_growth_kib':24*1024}
-            assert max(measurements)-warm < 24*1024,(warm,measurements)
+                return memory()
+            warm = cycle()
+            measurements = [cycle() for _ in range(3)]
+            # Tab buffers live in anonymous memory. Total PSS also changes as
+            # other processes map or unmap shared libraries and graphics buffers.
+            memory_limit = 24 * 1024
+            stats = {'warm': warm, 'after_cycles': measurements, 'allowed_anonymous_growth_kib': memory_limit}
+            results['gui_tab_memory_pss_kib'] = stats
+            assert max(sample['Pss_Anon'] for sample in measurements) - warm['Pss_Anon'] < memory_limit, stats
             results['gui_closed_tab_memory_reclamation']='passed'
 
         def check_configuration():

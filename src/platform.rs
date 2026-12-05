@@ -106,6 +106,28 @@ pub fn integration_token() -> std::io::Result<String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+/// Bound glibc's heap arenas before the GUI starts renderer and PTY threads.
+pub fn configure_gui_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        if std::env::var_os("MALLOC_ARENA_MAX").is_some()
+            || std::env::var("GLIBC_TUNABLES").is_ok_and(|tunables| {
+                tunables
+                    .split(':')
+                    .any(|tunable| tunable.starts_with("glibc.malloc.arena_max="))
+            })
+        {
+            return;
+        }
+        // Reuse a bounded set of arenas across tab lifetimes. Distributing
+        // scrollback rows across more arenas leaves more resident pages after trim.
+        // SAFETY: called at GUI startup, before starting other allocator users.
+        unsafe {
+            libc::mallopt(libc::M_ARENA_MAX, 4);
+        }
+    }
+}
+
 /// Return free allocator pages after a tab's session and buffers have dropped.
 /// glibc otherwise retains per-thread arena pages across repeated session churn.
 /// This is deliberately outside the render/output path and does not alter child
