@@ -272,7 +272,6 @@ pub struct ProtocolGuard {
     escape: bool,
     in_string: bool,
     osc: bool,
-    string_escape: bool,
     count: usize,
     discard: bool,
 }
@@ -281,14 +280,14 @@ impl ProtocolGuard {
         let mut output = Vec::with_capacity(input.len());
         for &b in input {
             if self.in_string {
-                let end = (self.osc && b == 7)
-                    || (self.string_escape && b == b'\\')
-                    || matches!(b, 0x18 | 0x1a);
+                // VTE leaves any string on ESC and interprets the next byte
+                // as a fresh escape sequence, including ST (ESC backslash).
+                let end = (self.osc && b == 7) || matches!(b, 0x18 | 0x1a | 0x1b);
                 self.count += 1;
                 // OSC must not normalize embedded controls into valid capability
                 // bytes/fields before marker validation. Real terminators and ST
                 // remain allowed; cancel the whole malformed string otherwise.
-                if self.osc && !end && ((b < 0x20 && b != 0x1b) || b == 0x7f) {
+                if self.osc && !end && (b < 0x20 || b == 0x7f) {
                     if !self.discard {
                         output.push(0x18);
                     }
@@ -298,26 +297,26 @@ impl ProtocolGuard {
                     output.push(0x18);
                     self.discard = true;
                 }
-                if !self.discard {
+                if !self.discard || b == 0x1b {
                     output.push(b);
                 }
-                self.string_escape = b == 0x1b;
                 if end {
                     self.in_string = false;
-                    self.escape = false;
+                    self.escape = b == 0x1b;
                     self.discard = false;
-                    self.string_escape = false;
                 }
             } else {
                 output.push(b);
-                if self.escape && matches!(b, b']' | b'P' | b'^' | b'_') {
+                if self.escape && matches!(b, b']' | b'P' | b'X' | b'^' | b'_') {
                     self.in_string = true;
                     self.osc = b == b']';
                     self.count = 0;
                     self.discard = false;
-                    self.string_escape = false;
                 }
-                self.escape = b == 0x1b;
+                // Match VTE's Escape state when a control is executed or
+                // ignored without consuming the pending escape.
+                self.escape = b == 0x1b
+                    || (self.escape && matches!(b, 0..=0x17 | 0x19 | 0x1c..=0x1f | 0x7f..=0xff));
             }
         }
         output
@@ -477,6 +476,24 @@ mod tests {
         feed(&mut o, &mut p, &vec![b'x'; 100_000]);
         assert!(o.text().len() <= LIMIT);
     }
+    #[test]
+    fn guard_checks_restarted_strings_across_read_boundaries() {
+        for opener in *b"PX^_" {
+            let prefix = [0x1b, opener, b'q', 0x1b];
+            let title = b"]0;example\x00title\x07";
+            let stream = [&prefix[..], &title[..], b"VISIBLE"].concat();
+            let expected = [&prefix[..], b"]0;example\x18", b"VISIBLE"].concat();
+            for stride in [1, 3, stream.len()] {
+                let mut guard = ProtocolGuard::default();
+                let actual: Vec<_> = stream
+                    .chunks(stride)
+                    .flat_map(|part| guard.filter(part))
+                    .collect();
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
     #[test]
     fn excessive_unfinished_osc_is_cancelled_and_next_output_survives() {
         let mut g = ProtocolGuard::default();
