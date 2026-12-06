@@ -1,6 +1,7 @@
 use crate::cursor_motion::{self, Grid as CursorGrid, Motion as CursorMotion};
 use crate::resource_sidebar::{MonitorView, Sidebar};
 use crate::theme::{self, ACCENT, BG, CHROME, CURSOR, DANGER, INK, Icon, MUTED, WARNING};
+use crate::{ssh_hosts::Host, ssh_manager::Manager as SshManager};
 use alacritty_terminal::{term::TermMode, vte::ansi::CursorShape};
 use anyhow::{Context, Result};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, RichText, Sense, Stroke, Vec2};
@@ -94,6 +95,7 @@ struct Pane {
     session: Session,
     label: String,
     initial_label: String,
+    fixed_title: bool,
     cursor_motion: Option<CursorMotion>,
     selection_scroll_at: Instant,
     last_size: (u16, u16, u16, u16),
@@ -226,6 +228,7 @@ struct App {
     followups: Vec<(u64, FollowUp)>,
     file_writes: Vec<crossbeam_channel::Receiver<std::result::Result<String, String>>>,
     history_open: bool,
+    ssh: SshManager,
     history_query: String,
     history_rows: Vec<HistoryEntry>,
     history_focus: bool,
@@ -309,6 +312,7 @@ impl App {
             followups: vec![],
             file_writes: vec![],
             history_open: false,
+            ssh: SshManager::default(),
             history_query: String::new(),
             history_rows: vec![],
             history_focus: false,
@@ -444,6 +448,7 @@ impl App {
             completed_notice: None,
             session,
             initial_label: label.clone(),
+            fixed_title: false,
             label,
             cursor_motion: None,
             selection_scroll_at: Instant::now(),
@@ -463,6 +468,16 @@ impl App {
             Ok(s) => self.push(s, label, ctx),
             Err(e) => self.error = Some(format!("{e:#}")),
         }
+    }
+    fn open_ssh(&mut self, host: Host, ctx: &egui::Context) -> Result<()> {
+        let mut options = self.base_options();
+        options.launch = Launch::Command(host.argv()?);
+        let session = Session::spawn(options).context("Launch OpenSSH")?;
+        self.push(session, format!("SSH · {}", host.name), ctx);
+        if let Some(pane) = self.panes.last_mut() {
+            pane.fixed_title = true;
+        }
+        Ok(())
     }
     fn open_run(&mut self, ctx: &egui::Context) -> Result<()> {
         anyhow::ensure!(
@@ -518,6 +533,7 @@ impl App {
         }
     }
     fn show_append(&mut self) {
+        self.ssh.open = false;
         self.append_source = self.panes.get(self.active).and_then(|pane| {
             pane.session
                 .state
@@ -667,7 +683,7 @@ impl App {
     }
     fn poll(&mut self) {
         for (i, pane) in self.panes.iter_mut().enumerate() {
-            if self.config.tabs.title == "last-command" {
+            if self.config.tabs.title == "last-command" && !pane.fixed_title {
                 if let Some(label) = command_label(&pane.session.state.lock().unwrap().last_command)
                 {
                     pane.label = label
@@ -770,6 +786,7 @@ impl App {
             self.append_open = false;
             self.settings = false;
             self.history_open = false;
+            self.ssh.open = false;
             self.error = None;
             self.close_request = Some(CloseRequest { target, jobs });
         }
@@ -851,6 +868,7 @@ impl App {
             || self.run_open
             || self.history_open
             || self.append_open
+            || self.ssh.open
             || self.error.is_some()
     }
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -908,6 +926,7 @@ impl App {
             self.show_append();
         }
         if run {
+            self.ssh.open = false;
             self.append_open = false;
             self.run_open = true;
             self.run_focus = true;
@@ -915,6 +934,7 @@ impl App {
             self.history_open = false;
         }
         if history {
+            self.ssh.open = false;
             self.append_open = false;
             self.history_open = true;
             self.history_focus = true;
@@ -923,6 +943,7 @@ impl App {
             self.load_history();
         }
         if settings {
+            self.ssh.open = false;
             self.append_open = false;
             self.settings = !self.settings;
             self.run_open = false;
@@ -1193,6 +1214,9 @@ impl App {
                                 if track(&mut self.qa_rects, "history", glass_text_button(ui, "History", 66.).on_hover_text(format!("Search command history · {}", self.config.keybindings.history))).clicked() {
                                     self.append_open = false; self.history_open = true; self.history_focus = true; self.run_open = false; self.settings = false; self.load_history();
                                 }
+                                if track(&mut self.qa_rects, "ssh_manager", glass_text_button(ui, "SSH", 46.).on_hover_text("Open SSH Manager")).clicked() {
+                                    self.append_open = false; self.history_open = false; self.run_open = false; self.settings = false; self.ssh.open(ctx);
+                                }
                                 if let Some(pane) = self.panes.get_mut(self.active) {
                                     let action = if pane.resource_sidebar { "Hide resource monitor" } else { "Show resource monitor" };
                                     if track(&mut self.qa_rects, "resource_monitor_toggle", glass_icon_button(ui, Icon::Monitor, &format!("{action} · {}", self.config.keybindings.resource_monitor))).clicked() {
@@ -1289,6 +1313,15 @@ impl App {
         }
         let width = (ctx.screen_rect().width() - 96.).clamp(320., 568.);
         let body_height = (ctx.screen_rect().height() - 230.).max(120.);
+        if self.ssh.open {
+            if let Some(host) = self.ssh.show(ctx, &mut self.qa_rects, width, body_height) {
+                match self.open_ssh(host, ctx) {
+                    Ok(()) => self.ssh.open = false,
+                    Err(error) => self.ssh.error = Some(format!("{error:#}")),
+                }
+            }
+            return;
+        }
         if self.settings {
             let mut close = false;
             let mut changed = false;
@@ -1726,6 +1759,7 @@ impl App {
         }
     }
     fn terminal(&mut self, ctx: &egui::Context) {
+        let modal = self.modal_open();
         let alpha = (self.config.appearance.opacity * 255.) as u8;
         let (background, foreground) = self.config.terminal_colors();
         let fill =
@@ -1899,11 +1933,6 @@ impl App {
                             as usize,
                     )
                 };
-                let modal = self.settings
-                    || self.run_open
-                    || self.history_open
-                    || self.append_open
-                    || self.error.is_some();
                 if !modal && !ctx.memory(|memory| memory.any_popup_open()) {
                     focus_terminal(ctx, response.id);
                 }
@@ -2330,6 +2359,7 @@ impl eframe::App for App {
             self.append_open = false;
             self.settings = false;
             self.history_open = false;
+            self.ssh.open = false;
             self.close_request = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             let _ = crate::window_activation::activate(frame, activation.token.as_deref());
@@ -2589,7 +2619,7 @@ fn focus_terminal(ctx: &egui::Context, id: egui::Id) {
     }
 }
 
-fn track(
+pub(crate) fn track(
     rects: &mut std::collections::BTreeMap<String, Rect>,
     name: &str,
     response: egui::Response,

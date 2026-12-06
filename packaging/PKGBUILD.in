@@ -11,6 +11,7 @@ depends=('glibc' 'libgcc' 'bash' 'fontconfig' 'libx11' 'libxcursor' 'libxi' 'lib
 makedepends=('cargo' 'pkgconf')
 checkdepends=('python' 'zsh' 'fish' 'less' 'man-db' 'man-pages')
 optdepends=('libnotify: desktop input-request notifications'
+            'openssh: SSH Manager connections'
             'fish: Fish shell integration'
             'zsh: Zsh shell integration'
             'vulkan-driver: GPU driver for your Intel, AMD or NVIDIA hardware')

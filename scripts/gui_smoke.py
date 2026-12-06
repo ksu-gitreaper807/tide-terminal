@@ -48,6 +48,7 @@ def main():
     parser.add_argument("--icons-only", action="store_true")
     parser.add_argument("--preview-only", action="store_true")
     parser.add_argument("--cursor-only", action="store_true")
+    parser.add_argument("--ssh-only", action="store_true")
     args = parser.parse_args()
     if args.backend == "wayland" and (not (args.scroll_selection_only or args.notifications_only or args.monitor_only or args.monitor_benchmark or args.preview_only) or not args.kwin_input_helper
                                       or os.environ.get("WAYLAND_DISPLAY") != "tide-qa-test"):
@@ -71,6 +72,19 @@ def main():
                    XDG_CACHE_HOME=str(scratch / "cache"), HISTFILE=str(scratch / "shell-history"))
         if args.scroll_selection_only:
             (scratch / ".tide.toml").write_text('font_size = 15.0\nopacity = 0.785\nnotifications = false\n')
+        if args.ssh_only:
+            home = scratch / 'home'
+            (home / '.ssh/conf.d').mkdir(parents=True)
+            (home / '.ssh/config').write_text('Include conf.d/*.conf\nHost *.example.org\n')
+            (home / '.ssh/conf.d/hosts.conf').write_text('Host work-alias\n  HostName example.org\n')
+            fake_bin = scratch / 'bin'
+            fake_bin.mkdir()
+            ssh = fake_bin / 'ssh'
+            ssh.write_text('#!/usr/bin/env python3\nimport json, sys\n'
+                           'print("SSH_ARGS=" + json.dumps(sys.argv[1:]), flush=True)\n'
+                           'print("SSH_INPUT=" + input(), flush=True)\n')
+            ssh.chmod(0o700)
+            env.update(HOME=str(home), PATH=f'{fake_bin}:{env["PATH"]}')
         if args.logisim_binary:
             # Keep Java preferences and user-home writes inside the test fixture.
             (scratch / "java-home").mkdir()
@@ -1234,6 +1248,57 @@ def main():
                 }
             results['gui_resource_monitor_benchmark'] = 'passed'
 
+        def check_ssh_manager():
+            import tomllib
+            hosts_file = scratch / 'ssh-hosts.toml'
+
+            def open_manager():
+                click('ssh_manager')
+                wait(lambda: 'ssh_alias_0' in ui_state().get('ui', {}), 'included OpenSSH alias appears')
+
+            def connect(button, title, argv):
+                index = len(records())
+                click(button)
+                expected = 'SSH_ARGS=' + json.dumps(argv)
+                wait(lambda: expected in output_since(index), 'SSH invoked with exact arguments')
+                wait(lambda: ui_state()['tabs'][-1] == title, 'SSH tab displays its name')
+                text('terminal-input\n')
+                wait(lambda: 'SSH_INPUT=terminal-input' in output_since(index), 'SSH tab receives keyboard input')
+                wait(lambda: event_after(index, lambda e: e['event'] == 'exited' and e['code'] == 0), 'SSH fixture exits')
+                close_fixture_tab()
+
+            open_manager()
+            click('ssh_add')
+            for name, value in [('name', 'Build host'), ('host', 'build.example.org'), ('user', 'builder'),
+                                ('port', '2222'), ('group', 'Work'), ('identity', '~/keys/build key')]:
+                field('ssh_' + name, value)
+            click('ssh_save')
+            wait(lambda: 'ssh_saved_0' in ui_state().get('ui', {}), 'saved SSH host appears')
+            assert tomllib.loads(hosts_file.read_text())['hosts'][0]['port'] == 2222
+            assert hosts_file.stat().st_mode & 0o777 == 0o600
+            key('Escape')
+            wait(lambda: 'ssh_query' not in ui_state().get('ui', {}), 'Escape closes SSH manager')
+            open_manager()
+            field('ssh_query', 'work')
+            wait(lambda: 'ssh_saved_0' in ui_state().get('ui', {}) and 'ssh_alias_0' in ui_state()['ui'],
+                 'SSH search matches a saved group and an alias')
+            screenshot('ssh-manager.png')
+            connect('ssh_saved_0', 'SSH · Build host',
+                    ['-l', 'builder', '-p', '2222', '-i', '~/keys/build key', '--', 'build.example.org'])
+            open_manager()
+            connect('ssh_alias_0', 'SSH · work-alias', ['--', 'work-alias'])
+            open_manager()
+            click('ssh_edit_0')
+            field('ssh_name', 'Updated host')
+            click('ssh_save')
+            wait(lambda: tomllib.loads(hosts_file.read_text())['hosts'][0]['name'] == 'Updated host', 'SSH edit persists')
+            click('ssh_edit_0')
+            click('ssh_remove')
+            assert tomllib.loads(hosts_file.read_text())['hosts']
+            click('ssh_remove')
+            wait(lambda: not tomllib.loads(hosts_file.read_text())['hosts'], 'confirmed SSH removal persists')
+            results['gui_ssh_manager_saved_hosts_aliases_and_new_tabs'] = 'passed'
+
         def check_cursor_trail():
             import shlex
             config = scratch / '.tide.toml'
@@ -1479,6 +1544,9 @@ finally:
                 return
             if args.cursor_only:
                 check_cursor_trail()
+                return
+            if args.ssh_only:
+                check_ssh_manager()
                 return
             if args.monitor_only or args.monitor_benchmark:
                 check_resource_monitor()
@@ -1826,7 +1894,19 @@ finally:
                     notifications.close()
                 if helper:
                     helper.stdin.close();helper.wait(timeout=3)
-        print(json.dumps(results, indent=2))
+    if not args.monitor_benchmark and not any(value for name, value in vars(args).items() if name.endswith('_only')):
+        # Run the SSH fixture in a fresh process so its synthetic HOME and
+        # OpenSSH client stay isolated from the other GUI scenarios.
+        ssh_output = args.output_dir / 'ssh-manager'
+        command = [sys.executable, str(Path(__file__).resolve()), '--ssh-only', '--gpu', args.gpu,
+                   '--binary', str(args.binary), '--work-dir', str(args.work_dir), '--output-dir', str(ssh_output)]
+        if args.kwin_input_helper:
+            command.extend(['--kwin-input-helper', str(args.kwin_input_helper)])
+        subprocess.run(command, check=True, timeout=120)
+        ssh_report = json.loads((ssh_output / 'gui-results.json').read_text())
+        results['gui_ssh_manager_saved_hosts_aliases_and_new_tabs'] = ssh_report['gui_ssh_manager_saved_hosts_aliases_and_new_tabs']
+        (args.output_dir / 'gui-results.json').write_text(json.dumps(results, indent=2) + '\n')
+    print(json.dumps(results, indent=2))
 
 
 if __name__ == "__main__":

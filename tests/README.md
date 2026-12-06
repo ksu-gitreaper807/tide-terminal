@@ -123,3 +123,5 @@ Run `TIDE_TEST_SCOPE_DIRECTORY=/absolute/path/on/local-disk cargo test --test re
 The CLI preview smoke checks output bounds and an invalid file. The real GUI suite verifies the two sample colors in one cell and their appearance after scrolling back. Pass `--preview-only` to isolate the preview test.
 
 The GUI suite checks cursor trails on a cleared alternate screen. It verifies that the trail spans intermediate cells after a large jump and fades back to a single cursor. Pass `--cursor-only` to run that check in isolation. Rust tests cover the jump threshold, the minimum rest time, and the fade.
+
+The SSH Manager GUI check runs in CI and can be isolated with `--ssh-only`. It supplies a temporary OpenSSH configuration and a stand-in client to verify alias discovery, host edits, saved file permissions, exact connection arguments, tab names, and terminal input. It makes no remote connections.

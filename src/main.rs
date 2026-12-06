@@ -22,6 +22,10 @@ mod preview;
 #[cfg(feature = "desktop")]
 mod resource_sidebar;
 #[cfg(feature = "desktop")]
+mod ssh_hosts;
+#[cfg(feature = "desktop")]
+mod ssh_manager;
+#[cfg(feature = "desktop")]
 mod theme;
 #[cfg(feature = "desktop")]
 mod ui;
