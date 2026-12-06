@@ -3189,6 +3189,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "base64",
+ "cc",
  "clap",
  "crossbeam-channel",
  "eframe",

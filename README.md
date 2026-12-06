@@ -294,3 +294,5 @@ History retention/cleanup, login-shell startup, saved rule presets, copy-on-sele
 **Pager input with separate streams.** Programs such as less 710 may open `ttyname(2)` for keyboard input. Tide routes input/replies to the secondary terminal when it alone switches to noncanonical or no-echo mode; input is never duplicated into both terminals. Signal-generating keys still use the controlling terminal. Both-raw or unusual terminal-ownership arrangements remain part of the separate-stderr compatibility limit; `2>/dev/tty` remains an explicit merged-output workaround.
 
 To check close protection in isolation, run the GUI suite with `--close-only`. `--btop-binary /usr/bin/btop` adds a real btop lifecycle check; `--logisim-binary /usr/bin/logisim-evolution` adds the real Java GUI lifecycle check when installed. These tests create and close their own instances on the isolated test display.
+
+The desktop executable in this branch includes the upstream Kitty cursor trail engine and is distributed under GPL-3.0-only. Tide's original sources retain their MIT notice. See the [upstream source and license](vendor/kitty-cursor/README.md).

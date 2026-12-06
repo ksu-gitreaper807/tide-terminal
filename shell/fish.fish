@@ -47,3 +47,18 @@ function __tide_insert
     commandline -f repaint
 end
 bind \cx\cy __tide_insert
+
+# Kitty uses a beam at the default Fish prompt and restores the application
+# cursor before a command starts. Leave custom and vi bindings in control.
+if test "$TIDE_GUI_CURSOR" = 1
+    function __tide_prompt_cursor --on-event fish_prompt
+        if test "$fish_key_bindings" = fish_default_key_bindings
+            printf '\033[5 q'
+        end
+    end
+    function __tide_command_cursor --on-event fish_preexec
+        if test "$fish_key_bindings" = fish_default_key_bindings
+            printf '\033[0 q'
+        end
+    end
+end

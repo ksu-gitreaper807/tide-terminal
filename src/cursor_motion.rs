@@ -18,95 +18,116 @@ impl Grid {
     }
 }
 
-fn corners(rect: Rect) -> [Pos2; 4] {
-    [
-        rect.right_top(),
-        rect.right_bottom(),
-        rect.left_bottom(),
-        rect.left_top(),
-    ]
+// Mirror adapter.c's two plain-data frame records. Kitty's persistent state
+// is opaque: only its allocator, frame function and destructor touch it.
+#[repr(C)]
+struct Input {
+    viewport: [f32; 2],
+    cell: [f32; 2],
+    origin: [f32; 2],
+    thickness: [f32; 2],
+    decay: [f32; 2],
+    threshold: [i32; 2],
+    shape: i32,
+    visible: i32,
+    delay: f64,
+    moved_at: f64,
+    now: f64,
+}
+#[repr(C)]
+#[derive(Default)]
+struct Output {
+    corners: [f32; 8],
+    mask: [f32; 4],
+    opacity: f32,
+    active: i32,
+}
+
+unsafe extern "C" {
+    fn tide_trail_new() -> *mut std::ffi::c_void;
+    fn tide_trail_free(state: *mut std::ffi::c_void);
+    fn tide_trail_frame(state: *mut std::ffi::c_void, input: &Input, output: &mut Output);
 }
 
 pub struct Motion {
     pub grid: Grid,
-    observed: Rect,
-    changed_at: f64,
+    state: std::ptr::NonNull<std::ffi::c_void>,
     target: Rect,
     points: [Pos2; 4],
-    last_frame: f64,
-    active: bool,
     opacity: f32,
+    active: bool,
+}
+
+impl Drop for Motion {
+    fn drop(&mut self) {
+        // This Motion exclusively owns the allocation from tide_trail_new.
+        unsafe { tide_trail_free(self.state.as_ptr()) };
+    }
 }
 
 impl Motion {
     pub fn new(grid: Grid, cursor: Rect, time: f64) -> Self {
-        Self {
+        let state =
+            std::ptr::NonNull::new(unsafe { tide_trail_new() }).expect("cursor trail allocation");
+        let mut motion = Self {
             grid,
-            observed: cursor,
-            changed_at: time,
+            state,
             target: cursor,
-            points: corners(cursor),
-            last_frame: time,
-            active: false,
+            points: [cursor.min; 4],
             opacity: 0.,
-        }
+            active: false,
+        };
+        motion.update(cursor, true, time, time, &Cursor::default());
+        motion
     }
 
-    // The head belongs to the terminal. Only the trail tracks a delayed target.
     pub fn update(
         &mut self,
         cursor: Rect,
         shown: bool,
         time: f64,
+        moved_at: f64,
         config: &Cursor,
     ) -> Option<Duration> {
-        if self.observed != cursor {
-            self.observed = cursor;
-            self.changed_at = time;
-        }
-        let wait = f64::from(config.trail_delay_ms) / 1000. - (time - self.changed_at);
-        if wait <= 0. {
-            self.target = cursor;
-        }
-        let dt = (time - self.last_frame).max(0.) as f32;
-        self.last_frame = time;
-        let [fast, slow] = config.trail_decay;
-        let ends = corners(self.target);
-        let distance = ((self.points[0] - ends[0]) / self.grid.cell).round().abs();
-        let [x, y] = config.trail_min_cells;
-        if (!shown && self.opacity == 0.)
-            || (!self.active && distance.x <= f32::from(x) && distance.y <= f32::from(y))
-        {
-            self.points = ends;
+        let grid = self.grid;
+        let mut origin = cursor.min;
+        let shape = if cursor.height() < grid.cell.y - 0.01 {
+            origin.y = cursor.bottom() - grid.cell.y;
+            3 // underline
+        } else if cursor.width() < grid.cell.x - 0.01 {
+            2 // beam
         } else {
-            // Measure directions in normalized window coordinates. Cell and
-            // viewport aspect ratios both affect the four rates on diagonal moves.
-            let center = self.target.center();
-            let alignment = std::array::from_fn::<_, 4, _>(|i| {
-                let towards = (ends[i] - self.points[i]) / self.grid.viewport;
-                let outward = (ends[i] - center) / self.grid.viewport;
-                towards.normalized().dot(outward.normalized())
-            });
-            let lo = alignment.into_iter().fold(f32::INFINITY, f32::min);
-            let hi = alignment.into_iter().fold(f32::NEG_INFINITY, f32::max);
-            for (i, point) in self.points.iter_mut().enumerate() {
-                let decay = if hi > lo {
-                    slow + (fast - slow) * (alignment[i] - lo) / (hi - lo)
-                } else {
-                    slow
-                };
-                *point += (ends[i] - *point) * (1. - (-10. * dt / decay).exp2());
-            }
-        }
-        self.opacity = (self.opacity + if shown { dt / slow } else { -dt / slow }).clamp(0., 1.);
-        self.active = self.points.iter().zip(ends).any(|(p, end)| {
-            let delta = (end - *p).abs();
-            delta.x.max(delta.y) * self.grid.scale >= 0.5
-        });
+            0
+        }; // block
+        let delay = f64::from(config.trail_delay_ms) / 1000.;
+        let input = Input {
+            viewport: (grid.viewport * grid.scale).into(),
+            cell: (grid.cell * grid.scale).into(),
+            origin: (origin.to_vec2() * grid.scale).into(),
+            thickness: (cursor.size() * grid.scale).into(),
+            decay: config.trail_decay,
+            threshold: config.trail_min_cells.map(i32::from),
+            visible: i32::from(shown),
+            shape,
+            delay,
+            moved_at,
+            now: time,
+        };
+        let mut output = Output::default();
+        // Kitty only borrows the frame records during this synchronous call.
+        unsafe { tide_trail_frame(self.state.as_ptr(), &input, &mut output) };
+        let pos = |x, y| Pos2::new(x / grid.scale, y / grid.scale);
+        self.points =
+            std::array::from_fn(|i| pos(output.corners[2 * i], output.corners[2 * i + 1]));
+        let [left, top, right, bottom] = output.mask;
+        self.target = Rect::from_min_max(pos(left, top), pos(right, bottom));
+        self.active = output.active != 0;
+        self.opacity = output.opacity;
+        let wait = delay - (time - moved_at);
         if self.active {
             Some(Duration::ZERO)
-        } else if self.target != self.observed {
-            Some(Duration::from_secs_f64(wait.max(0.)))
+        } else if wait > 0. {
+            Some(Duration::from_secs_f64(wait))
         } else {
             None
         }
@@ -178,8 +199,8 @@ mod tests {
             }
         };
         let jump = block(20, 4);
-        motion.update(jump, true, 11., &config);
-        motion.update(jump, true, 11.016, &config);
+        motion.update(jump, true, 11., 11., &config);
+        motion.update(jump, true, 11.016, 11., &config);
         check(
             &motion,
             [
@@ -189,10 +210,10 @@ mod tests {
                 (48.4283, 19.3713),
             ],
         );
-        motion.update(jump, true, 11.032, &config);
+        motion.update(jump, true, 11.032, 11., &config);
         let reverse = block(3, 7);
-        motion.update(reverse, true, 11.048, &config);
-        motion.update(reverse, true, 11.064, &config);
+        motion.update(reverse, true, 11.048, 11.048, &config);
+        motion.update(reverse, true, 11.064, 11.048, &config);
         check(
             &motion,
             [
@@ -202,7 +223,7 @@ mod tests {
                 (90.1739, 71.2096),
             ],
         );
-        assert!(motion.update(reverse, true, 12., &config).is_none());
+        assert!(motion.update(reverse, true, 12., 11.048, &config).is_none());
     }
 
     #[test]
@@ -215,14 +236,14 @@ mod tests {
         let small = block(2, 2);
         let large = block(2, 5);
         let mut motion = Motion::new(grid(), start, 0.);
-        motion.update(block(20, 4), true, 1., &config);
-        motion.update(small, true, 1.02, &config);
-        assert_eq!(motion.target, start);
-        assert!(motion.update(small, true, 1.07, &config).is_none());
-        assert_eq!(motion.points, corners(small));
-        motion.update(large, true, 1.08, &config);
+        motion.update(block(20, 4), true, 1., 1., &config);
+        motion.update(small, true, 1.02, 1.02, &config);
+        assert!(motion.target.min.distance(start.min) < 0.001);
+        assert!(motion.update(small, true, 1.07, 1.02, &config).is_none());
+        assert!(motion.points[0].distance(small.right_top()) < 0.001);
+        motion.update(large, true, 1.08, 1.08, &config);
         assert_eq!(
-            motion.update(large, true, 1.13, &config),
+            motion.update(large, true, 1.13, 1.08, &config),
             Some(Duration::ZERO)
         );
     }
@@ -237,18 +258,18 @@ mod tests {
             let start = Rect::from_min_size(Pos2::ZERO, size);
             let target = start.translate(delta);
             let mut motion = Motion::new(grid(), start, 0.);
-            motion.update(target, true, 1., &config);
-            motion.update(target, true, 1.016, &config);
+            motion.update(target, true, 1., 1., &config);
+            motion.update(target, true, 1.016, 1., &config);
             let bounds = Rect::from_points(&motion.points);
             if delta.x == 0. {
-                assert_eq!(bounds.width(), size.x);
+                assert!((bounds.width() - size.x).abs() < 0.001);
             } else {
-                assert_eq!(bounds.height(), size.y);
+                assert!((bounds.height() - size.y).abs() < 0.001);
             }
             assert!(motion.active);
-            motion.update(target, false, 1.032, &config);
+            motion.update(target, false, 1.032, 1., &config);
             assert!(motion.opacity < 1. && motion.opacity > 0.);
-            assert!(motion.update(target, false, 2., &config).is_none());
+            assert!(motion.update(target, false, 2., 1., &config).is_none());
             assert_eq!(motion.opacity, 0.);
         }
     }

@@ -918,6 +918,7 @@ dependencies = [
  "alacritty_terminal",
  "anyhow",
  "base64",
+ "cc",
  "clap",
  "crossbeam-channel",
  "humantime",

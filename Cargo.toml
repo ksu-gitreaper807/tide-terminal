@@ -3,7 +3,7 @@ name = "tide-terminal"
 version = "0.1.0"
 edition = "2024"
 description = "A native Rust terminal with shell integration, attention alerts, and command rules"
-license = "MIT"
+license = "GPL-3.0-only"
 
 [features]
 default = ["desktop"]
@@ -54,3 +54,6 @@ strip = true
 flate2 = "1"
 proptest = "1.12.0"
 
+
+[build-dependencies]
+cc = "1"

@@ -58,6 +58,38 @@ fn finish(s: &Session) -> Vec<Event> {
 }
 
 #[test]
+fn fish_gui_prompt_uses_a_beam_and_restores_the_cursor_for_the_child() {
+    use alacritty_terminal::vte::ansi::CursorShape;
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = Options::shell("/usr/bin/fish", dir.path().into());
+    options.launch = Launch::Shell {
+        path: "/usr/bin/fish".into(),
+        clean: true,
+    };
+    options.private = true;
+    options.env.push(("TIDE_GUI_CURSOR".into(), "1".into()));
+    let session = Session::spawn(options).unwrap();
+    let wait_shape = |shape| {
+        let start = Instant::now();
+        while session.snapshot().cursor_shape != shape {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "expected {shape:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    wait_shape(CursorShape::Beam);
+    session.write(b"sleep 30\n".to_vec()).unwrap();
+    wait(&session, Duration::from_secs(5), |e| {
+        matches!(e, Event::CommandStarted { .. })
+    });
+    wait_shape(CursorShape::Block);
+    session.write(vec![3]).unwrap();
+    wait_shape(CursorShape::Beam);
+}
+
+#[test]
 fn last_command_survives_completion_and_missing_ui_notifications_in_each_shell() {
     for shell in ["/bin/bash", "/bin/zsh", "/usr/bin/fish"] {
         let directory = tempfile::tempdir().unwrap();

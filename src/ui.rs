@@ -421,6 +421,7 @@ impl App {
         // GUI alerts route clicks to this window and session. CLI notifications
         // remain owned by the session supervisor.
         o.notifications = false;
+        o.env.push(("TIDE_GUI_CURSOR".into(), "1".into()));
         o.suggestions = self.config.shell.enhanced_suggestions;
         o.history_lines = self.config.scrolling.history_lines;
         if let Some(profile) = &self.config.active_profile {
@@ -2204,9 +2205,13 @@ impl App {
                         if motion.grid != grid {
                             *motion = CursorMotion::new(grid, cursor_rect, time);
                         }
-                        if let Some(delay) =
-                            motion.update(cursor_rect, shown, time, &self.config.cursor)
-                        {
+                        if let Some(delay) = motion.update(
+                            cursor_rect,
+                            shown,
+                            time,
+                            time - view.cursor_age.as_secs_f64(),
+                            &self.config.cursor,
+                        ) {
                             ctx.request_repaint_after(delay);
                         }
                         motion.paint(&painter, CURSOR);

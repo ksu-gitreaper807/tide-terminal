@@ -151,6 +151,7 @@ pub enum Event {
 pub struct State {
     pub recording: Option<Recording>,
     pub terminal: Core,
+    cursor_moved_at: Instant,
     pub title: String,
     pub cwd: String,
     pub command: String,
@@ -489,6 +490,7 @@ impl Session {
         let run_id = next_id();
         let state = Arc::new(Mutex::new(State {
             recording: recorder.current.clone(),
+            cursor_moved_at: Instant::now(),
             terminal,
             title: options.shell_name(),
             cwd: options.cwd.to_string_lossy().into_owned(),
@@ -600,7 +602,10 @@ impl Session {
         terminal::snapshot(&self.state.lock().unwrap().terminal)
     }
     pub fn snapshot_with_colors(&self, foreground: [u8; 3], background: [u8; 3]) -> terminal::View {
-        terminal::snapshot_with_colors(&self.state.lock().unwrap().terminal, foreground, background)
+        let state = self.state.lock().unwrap();
+        let mut view = terminal::snapshot_with_colors(&state.terminal, foreground, background);
+        view.cursor_age = state.cursor_moved_at.elapsed();
+        view
     }
     pub fn scroll(&self, lines: i32) {
         terminal::scroll(&mut self.state.lock().unwrap().terminal, lines);
@@ -865,7 +870,11 @@ impl Worker {
         }
         {
             let mut s = self.state.lock().unwrap();
+            let before = s.terminal.grid().cursor.point;
             self.processor.advance(&mut s.terminal, bytes);
+            if before != s.terminal.grid().cursor.point {
+                s.cursor_moved_at = Instant::now();
+            }
             s.changed += 1;
         }
         self.observer.visible_activity = false;
