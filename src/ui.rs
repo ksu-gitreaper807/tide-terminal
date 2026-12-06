@@ -1,4 +1,4 @@
-use crate::cursor_motion::{self, Grid as CursorGrid, Motion as CursorMotion};
+use crate::cursor_motion::{Grid as CursorGrid, Motion as CursorMotion};
 use crate::resource_sidebar::{MonitorView, Sidebar};
 use crate::theme::{self, ACCENT, BG, CHROME, CURSOR, DANGER, INK, Icon, MUTED, WARNING};
 use crate::{ssh_hosts::Host, ssh_manager::Manager as SshManager};
@@ -1385,7 +1385,7 @@ impl App {
                         changed |= track(&mut self.qa_rects, "font_file", ui.add(egui::TextEdit::singleline(&mut self.config.appearance.font_file).desired_width(f32::INFINITY).hint_text("Default, or an absolute path to a monospace .ttf / .otf font"))).changed();
                         ui.add_space(8.);
                         changed |= ui
-                            .checkbox(&mut self.config.cursor.animation, "Smooth cursor motion")
+                            .checkbox(&mut self.config.cursor.animation, "Animate cursor trail")
                             .changed();
                         ui.horizontal(|ui| {
                             ui.label("Cursor trail delay");
@@ -1393,7 +1393,7 @@ impl App {
                                 self.config.cursor.animation,
                                 egui::DragValue::new(&mut self.config.cursor.trail_delay_ms)
                                     .range(0..=1000).suffix(" ms"),
-                            ).on_hover_text("Minimum rest before a jump leaves a trail. Set to 0 to turn trails off.").changed();
+                            ).on_hover_text("Time at the destination before the trail follows. Set to 0 to turn trails off.").changed();
                         });
                         ui.label(theme::help(format!("Save preferences to {}. Font-file and renderer changes apply after restarting Tide.", tide_terminal::config::config_path().display())));
                         ui.add_space(8.);
@@ -2162,8 +2162,7 @@ impl App {
                         );
                     }
                 }
-                if view.mode.contains(TermMode::SHOW_CURSOR)
-                    && view.cursor.0 >= 0
+                if view.cursor.0 >= 0
                     && view.cursor.0 < rows as i32
                     && view.offset == 0
                     && p.session.is_running()
@@ -2172,71 +2171,65 @@ impl App {
                         bounds: rect,
                         cell,
                         alternate: view.mode.contains(TermMode::ALT_SCREEN),
+                        viewport: ctx.screen_rect().size(),
+                        scale,
                     };
-                    let animated = if self.config.cursor.animation
-                        && self.config.graphics.animations
-                        && !self.config.graphics.reduced_motion
-                    {
-                        let (time, dt) = ctx.input(|i| (i.time, i.stable_dt));
-                        let motion = p
-                            .cursor_motion
-                            .get_or_insert_with(|| CursorMotion::new(grid, view.cursor, time));
-                        if motion.grid != grid {
-                            *motion = CursorMotion::new(grid, view.cursor, time);
-                        }
-                        Some(motion.frame(view.cursor, time, dt, &self.config.cursor))
-                    } else {
-                        p.cursor_motion = None;
-                        None
-                    };
-                    let moving = animated
-                        .as_ref()
-                        .is_some_and(|frame| frame.moving || frame.trail.is_some());
-                    if moving {
-                        ctx.request_repaint();
-                    }
-                    let pos = animated
-                        .as_ref()
-                        .map_or_else(|| grid.position(view.cursor), |frame| frame.position);
-                    let visible = !self.config.cursor.blink
-                        || self.last_interaction.elapsed().as_millis() % 1000 < 650;
+                    let pos = grid.position(view.cursor);
                     let shape = match self.config.cursor.shape.as_str() {
                         "beam" => CursorShape::Beam,
                         "block" => CursorShape::Block,
                         "underline" => CursorShape::Underline,
                         _ => view.cursor_shape,
                     };
-                    if visible || moving {
-                        let cursor_rect = match shape {
-                            CursorShape::Beam => Rect::from_min_size(pos, Vec2::new(2., cell.y)),
-                            CursorShape::Underline => Rect::from_min_size(
-                                pos + Vec2::new(0., cell.y - 2.),
-                                Vec2::new(cell.x, 2.),
-                            ),
-                            _ => Rect::from_min_size(pos, cell),
-                        };
-                        if let Some((tail, opacity)) = animated.and_then(|frame| frame.trail) {
-                            let center_offset = cursor_rect.center() - pos;
-                            cursor_motion::paint_trail(
-                                &painter,
+                    let cursor_rect = match shape {
+                        CursorShape::Beam => Rect::from_min_size(pos, Vec2::new(2., cell.y)),
+                        CursorShape::Underline => Rect::from_min_size(
+                            pos + Vec2::new(0., cell.y - 2.),
+                            Vec2::new(cell.x, 2.),
+                        ),
+                        _ => Rect::from_min_size(pos, cell),
+                    };
+                    let shown =
+                        view.mode.contains(TermMode::SHOW_CURSOR) && shape != CursorShape::Hidden;
+                    if self.config.cursor.animation
+                        && self.config.cursor.trail_delay_ms > 0
+                        && self.config.graphics.animations
+                        && !self.config.graphics.reduced_motion
+                        && (shown || p.cursor_motion.is_some())
+                    {
+                        let time = ctx.input(|i| i.time);
+                        let motion = p
+                            .cursor_motion
+                            .get_or_insert_with(|| CursorMotion::new(grid, cursor_rect, time));
+                        if motion.grid != grid {
+                            *motion = CursorMotion::new(grid, cursor_rect, time);
+                        }
+                        if let Some(delay) =
+                            motion.update(cursor_rect, shown, time, &self.config.cursor)
+                        {
+                            ctx.request_repaint_after(delay);
+                        }
+                        motion.paint(&painter, CURSOR);
+                    } else {
+                        p.cursor_motion = None;
+                    }
+                    if shown {
+                        if !self.config.cursor.blink
+                            || self.last_interaction.elapsed().as_millis() % 1000 < 650
+                        {
+                            painter.rect_filled(
                                 cursor_rect,
-                                tail + center_offset,
-                                opacity,
-                                CURSOR,
+                                0.,
+                                CURSOR.gamma_multiply(if matches!(shape, CursorShape::Block) {
+                                    0.55
+                                } else {
+                                    0.9
+                                }),
                             );
                         }
-                        painter.rect_filled(
-                            cursor_rect,
-                            0.,
-                            CURSOR.gamma_multiply(if matches!(shape, CursorShape::Block) {
-                                0.55
-                            } else {
-                                0.9
-                            }),
-                        );
-                    }
-                    if self.config.cursor.blink {
-                        ctx.request_repaint_after(Duration::from_millis(350));
+                        if self.config.cursor.blink {
+                            ctx.request_repaint_after(Duration::from_millis(350));
+                        }
                     }
                 } else {
                     p.cursor_motion = None;

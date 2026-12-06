@@ -1355,9 +1355,13 @@ finally:
                 time.sleep(.01)
             bounds = [span for image in frames if (span := cursor_span(image))]
             assert bounds and max(span[2] - span[0] for span in bounds) > 2 * width, (width, bounds)
-            # The cursor is moving left, so the left edge belongs to the head.
-            # It must appear between the start and destination during the glide.
-            assert any(4.5 * width < span[0] < 32.5 * width for span in bounds), (width, bounds)
+            # Every captured frame after the head leaves column 34 must
+            # already contain the destination cursor, even during the trail.
+            for image in frames:
+                span = cursor_span(image)
+                if span and span[0] < 33 * width:
+                    head = image.crop((round(3 * width), 0, round(4 * width), image.height))
+                    assert cursor_span(head), (width, span)
             frames[0].save(args.output_dir / 'cursor-motion.gif', save_all=True,
                            append_images=frames[1:], duration=30, loop=0)
             wait(lambda: at_column(3), 'trail fades and cursor rests at its destination')

@@ -55,7 +55,7 @@ group!(Cursor {
     shape: String = "application".into(),
     blink: bool = true,
     animation: bool = true,
-    trail_delay_ms: u16 = 45,
+    trail_delay_ms: u16 = 1,
     trail_decay: [f32; 2] = [0.1, 0.4],
     trail_min_cells: [u16; 2] = [2, 2]
 });
