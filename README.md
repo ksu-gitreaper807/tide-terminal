@@ -295,4 +295,6 @@ History retention/cleanup, login-shell startup, saved rule presets, copy-on-sele
 
 To check close protection in isolation, run the GUI suite with `--close-only`. `--btop-binary /usr/bin/btop` adds a real btop lifecycle check; `--logisim-binary /usr/bin/logisim-evolution` adds the real Java GUI lifecycle check when installed. These tests create and close their own instances on the isolated test display.
 
-The desktop executable in this branch includes the upstream Kitty cursor trail engine and is distributed under GPL-3.0-only. Tide's original sources retain their MIT notice. See the [upstream source and license](vendor/kitty-cursor/README.md).
+## License
+
+The desktop executable includes Kitty’s cursor trail engine and is distributed under GPL-3.0-only. Earlier Tide sources retain their original MIT grant. Bundled dependencies and artwork carry their respective notices. [GPLv3](LICENSE) · [Original Tide MIT notice](LICENSE-Tide-MIT) · [Kitty source provenance](vendor/kitty-cursor/README.md)

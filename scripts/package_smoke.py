@@ -36,6 +36,7 @@ def main():
         env.update(TIDE_CONFIG=str(profile), XDG_DATA_HOME=str(scratch / 'data'), XDG_CACHE_HOME=str(scratch / 'cache'))
         required = ['bin/tide-terminal', 'bin/T_:', 'bin/A_:', 'share/applications/tide-terminal.desktop',
                     'share/icons/hicolor/scalable/apps/tide-terminal.svg', 'share/licenses/tide-terminal/LICENSE',
+                    'share/licenses/tide-terminal/LICENSE-Tide-MIT',
                     'share/licenses/tide-terminal/NerdFonts-LICENSE.txt', 'share/licenses/tide-terminal/DejaVu-LICENSE.txt',
                     'share/licenses/tide-terminal/Noto-LICENSE.txt', 'share/licenses/tide-terminal/LICENSE-MIT',
                     'share/tide-terminal/vendor/blesh/ble.sh', 'share/tide-terminal/vendor/blesh/licenses/LICENSE.md',

@@ -22,7 +22,7 @@ done
 install -Dm644 -- "$TIDE_PACKAGE_SOURCE/docs/resource-monitor.md" "$TIDE_PACKAGE_DEST/usr/share/doc/tide-terminal/docs/resource-monitor.md"
 install -Dm644 -- "$TIDE_PACKAGE_SOURCE/packaging/README.md" "$TIDE_PACKAGE_DEST/usr/share/doc/tide-terminal/packaging/README.md"
 install -Dm644 -- "$TIDE_PACKAGE_SOURCE/LICENSE" "$TIDE_PACKAGE_DEST/usr/share/licenses/tide-terminal/LICENSE"
-install -Dm644 -- "$TIDE_PACKAGE_SOURCE/vendor/kitty-cursor/LICENSE" "$TIDE_PACKAGE_DEST/usr/share/licenses/tide-terminal/Kitty-GPL-3.0.txt"
+install -Dm644 -- "$TIDE_PACKAGE_SOURCE/LICENSE-Tide-MIT" "$TIDE_PACKAGE_DEST/usr/share/licenses/tide-terminal/LICENSE-Tide-MIT"
 install -Dm644 -- "$TIDE_PACKAGE_SOURCE/packaging/image-decoder-notices.txt" "$TIDE_PACKAGE_DEST/usr/share/licenses/tide-terminal/image-decoder-notices.txt"
 mkdir -p -- "$TIDE_PACKAGE_DEST/usr/share/tide-terminal/vendor"
 tar -C "$TIDE_PACKAGE_SOURCE/vendor" --exclude=cache.d --exclude=benchmark.ksh -cf - blesh zsh-autosuggestions README.md |
