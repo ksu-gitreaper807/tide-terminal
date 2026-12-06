@@ -236,6 +236,9 @@ def main():
             x = origin_x + round((x1 + (x2-x1)*x_fraction)*pointer_scale)
             y = origin_y + round((y1 + (y2-y1)*y_fraction)*pointer_scale)
             inject(d, X.MotionNotify, x=x, y=y)
+            # Let the compositor deliver the new pointer position before the press.
+            d.sync()
+            time.sleep(.06)
             inject(d, X.ButtonPress, 1)
             d.sync()
             time.sleep(.08)
@@ -1285,8 +1288,13 @@ finally:
             while time.monotonic() < deadline:
                 frames.append(frame().crop(crop))
                 time.sleep(.01)
-            spans = [bounds[2] - bounds[0] for image in frames if (bounds := cursor_span(image))]
-            assert spans and max(spans) > 2 * width, (width, spans)
+            bounds = [span for image in frames if (span := cursor_span(image))]
+            assert bounds and max(span[2] - span[0] for span in bounds) > 2 * width, (width, bounds)
+            # The cursor is moving left, so the left edge belongs to the head.
+            # It must appear between the start and destination during the glide.
+            assert any(4.5 * width < span[0] < 32.5 * width for span in bounds), (width, bounds)
+            frames[0].save(args.output_dir / 'cursor-motion.gif', save_all=True,
+                           append_images=frames[1:], duration=30, loop=0)
             wait(lambda: at_column(3), 'trail fades and cursor rests at its destination')
             key('q')
             wait(lambda: event_after(index, lambda e: e['event'] == 'command_ended' and e['code'] == 0),
@@ -1297,6 +1305,7 @@ finally:
                 config.write_bytes(saved)
             wait(lambda: ui_state()['preferences']['font_size'] == font_size, 'cursor fixture options restored')
             results['gui_cursor_trail_fades_after_a_jump'] = 'passed'
+            results['rendered_smooth_cursor_motion'] = 'passed'
 
         def check_tab_memory():
             import platform
@@ -1597,35 +1606,7 @@ finally:
             text("printf 'GUI_KEY")
             time.sleep(.4)
             screenshot("inline-suggestion.png")
-            # Record real rendered frames around a large cursor jump.
-            state=ui_state();rect=state["ui"]["terminal"];scale=state["scale"]
-            crop=(round(rect[0]*scale),round(rect[1]*scale),round(rect[2]*scale),round(rect[3]*scale))
-            frames=[frame().crop(crop)]
             key("Home")
-            # Shell redraw and Xwayland presentation are asynchronous. A 225 ms
-            # window can end on the first intermediate frame, before the target
-            # is presented. Sample the complete transition; retain both assertions.
-            deadline = time.monotonic() + 1.2
-            while time.monotonic() < deadline:
-                frames.append(frame().crop(crop));time.sleep(.025)
-            frames[0].save(args.output_dir / "cursor-motion.gif",save_all=True,append_images=frames[1:],duration=40,loop=0)
-            def cursor_x(image):
-                red, green, blue = image.convert('RGB').split()
-                threshold = red.point(lambda value: min(255, int(value * 1.3)))
-                nonzero = lambda value: 255 if value > 0 else 0
-                mask = ImageChops.multiply(ImageChops.subtract(green, threshold).point(nonzero),
-                                          ImageChops.subtract(blue, threshold).point(nonzero))
-                mask = ImageChops.multiply(mask, green.point(lambda value: 255 if value > 80 else 0))
-                bounds = mask.getbbox()
-                if not bounds:
-                    return None
-                cropped = mask.crop(bounds)
-                xs = [bounds[0] + index % cropped.width for index, value in enumerate(cropped.tobytes()) if value]
-                return sum(xs)/len(xs) if xs else None
-            positions=[x for x in map(cursor_x,frames) if x is not None]
-            assert len(positions)>=3 and max(positions)-min(positions)>10,positions
-            assert any(min(positions)+1<x<max(positions)-1 for x in positions),positions
-            results["rendered_smooth_cursor_motion"]="passed"
             # Native editors may dismiss a suggestion after Home; request it again by editing.
             key("End");key("u",("Control_L",));text("printf 'GUI_KEY");time.sleep(.4)
             key("Right");index=len(records());key("Return")
