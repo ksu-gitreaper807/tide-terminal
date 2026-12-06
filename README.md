@@ -79,6 +79,8 @@ Dialog placeholders and guidance use translucent text; placeholders explain what
 
 Settings control live background opacity, font size, and smooth cursor motion. Default shell, enhanced suggestions, privacy, and desktop-notification choices apply to newly launched sessions. Opacity needs compositor support; on a display without compositing, a transparent window may appear against a dark background.
 
+Large cursor jumps leave a short, fading trail after the cursor has come to rest. Set **Cursor trail delay** to `0` in Settings to keep the glide and turn the trail off. The `[cursor]` configuration also controls the fade range (`trail_decay`, in seconds) and the horizontal and vertical thresholds (`trail_min_cells`). Reduced motion disables the effect.
+
 The embedded font stack includes the complete Symbols Nerd Font Mono 3.5.1 icon catalogue for eza, shell prompts, Powerline and developer tools; DejaVu Sans for Braille plots and borders; and Noto Sans Symbols 1/2 for additional Unicode symbols. Recognized private-use icons are fitted to their terminal cells to avoid overlapping filenames. No separate font installation is needed. Font attribution, licenses, versions and hashes are in `assets/fonts/`.
 
 **Running with rules.** Choose **Run**, enter a command, and optionally set:

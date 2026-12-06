@@ -29,6 +29,9 @@ vertical = 6
 shape = "application"
 blink = true
 animation = true
+trail_delay_ms = 45 # time the cursor must rest before a jump leaves a trail, 0 disables
+trail_decay = [0.1, 0.4] # fastest and slowest fade in seconds
+trail_min_cells = [2, 2] # horizontal and vertical jump thresholds
 
 [tabs]
 show = "multiple" # multiple, always, never

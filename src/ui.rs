@@ -1,3 +1,4 @@
+use crate::cursor_motion::{self, Grid as CursorGrid, Motion as CursorMotion};
 use crate::resource_sidebar::{MonitorView, Sidebar};
 use crate::theme::{self, ACCENT, BG, CHROME, CURSOR, DANGER, INK, Icon, MUTED, WARNING};
 use alacritty_terminal::{term::TermMode, vte::ansi::CursorShape};
@@ -93,7 +94,7 @@ struct Pane {
     session: Session,
     label: String,
     initial_label: String,
-    cursor: Option<Pos2>,
+    cursor_motion: Option<CursorMotion>,
     selection_scroll_at: Instant,
     last_size: (u16, u16, u16, u16),
     visibility: f32,
@@ -444,7 +445,7 @@ impl App {
             session,
             initial_label: label.clone(),
             label,
-            cursor: None,
+            cursor_motion: None,
             selection_scroll_at: Instant::now(),
             last_size: (0, 0, 0, 0),
             visibility: 0.,
@@ -1353,6 +1354,14 @@ impl App {
                         changed |= ui
                             .checkbox(&mut self.config.cursor.animation, "Smooth cursor motion")
                             .changed();
+                        ui.horizontal(|ui| {
+                            ui.label("Cursor trail delay");
+                            changed |= ui.add_enabled(
+                                self.config.cursor.animation,
+                                egui::DragValue::new(&mut self.config.cursor.trail_delay_ms)
+                                    .range(0..=1000).suffix(" ms"),
+                            ).on_hover_text("Minimum rest before a jump leaves a trail. Set to 0 to turn trails off.").changed();
+                        });
                         ui.label(theme::help(format!("Save preferences to {}. Font-file and renderer changes apply after restarting Tide.", tide_terminal::config::config_path().display())));
                         ui.add_space(8.);
                         ui.separator();
@@ -2130,22 +2139,36 @@ impl App {
                     && view.offset == 0
                     && p.session.is_running()
                 {
-                    let target = rect.min
-                        + Vec2::new(view.cursor.1 as f32 * cell.x, view.cursor.0 as f32 * cell.y);
-                    let old = p.cursor.unwrap_or(target);
-                    let dt = ctx.input(|i| i.stable_dt).min(0.1);
-                    let pos = if self.config.cursor.animation
+                    let grid = CursorGrid {
+                        bounds: rect,
+                        cell,
+                        alternate: view.mode.contains(TermMode::ALT_SCREEN),
+                    };
+                    let animated = if self.config.cursor.animation
                         && self.config.graphics.animations
                         && !self.config.graphics.reduced_motion
                     {
-                        old.lerp(target, 1. - (-22. * dt).exp())
+                        let (time, dt) = ctx.input(|i| (i.time, i.stable_dt));
+                        let motion = p
+                            .cursor_motion
+                            .get_or_insert_with(|| CursorMotion::new(grid, view.cursor, time));
+                        if motion.grid != grid {
+                            *motion = CursorMotion::new(grid, view.cursor, time);
+                        }
+                        Some(motion.frame(view.cursor, time, dt, &self.config.cursor))
                     } else {
-                        target
+                        p.cursor_motion = None;
+                        None
                     };
-                    if pos.distance(target) > 0.3 {
+                    let moving = animated
+                        .as_ref()
+                        .is_some_and(|frame| frame.moving || frame.trail.is_some());
+                    if moving {
                         ctx.request_repaint();
                     }
-                    p.cursor = Some(pos);
+                    let pos = animated
+                        .as_ref()
+                        .map_or_else(|| grid.position(view.cursor), |frame| frame.position);
                     let visible = !self.config.cursor.blink
                         || self.last_interaction.elapsed().as_millis() % 1000 < 650;
                     let shape = match self.config.cursor.shape.as_str() {
@@ -2154,7 +2177,7 @@ impl App {
                         "underline" => CursorShape::Underline,
                         _ => view.cursor_shape,
                     };
-                    if visible || pos.distance(target) > 0.3 {
+                    if visible || moving {
                         let cursor_rect = match shape {
                             CursorShape::Beam => Rect::from_min_size(pos, Vec2::new(2., cell.y)),
                             CursorShape::Underline => Rect::from_min_size(
@@ -2163,6 +2186,16 @@ impl App {
                             ),
                             _ => Rect::from_min_size(pos, cell),
                         };
+                        if let Some((tail, opacity)) = animated.and_then(|frame| frame.trail) {
+                            let center_offset = cursor_rect.center() - pos;
+                            cursor_motion::paint_trail(
+                                &painter,
+                                cursor_rect,
+                                tail + center_offset,
+                                opacity,
+                                CURSOR,
+                            );
+                        }
                         painter.rect_filled(
                             cursor_rect,
                             0.,
@@ -2173,7 +2206,11 @@ impl App {
                             }),
                         );
                     }
-                    ctx.request_repaint_after(Duration::from_millis(350));
+                    if self.config.cursor.blink {
+                        ctx.request_repaint_after(Duration::from_millis(350));
+                    }
+                } else {
+                    p.cursor_motion = None;
                 }
                 if !modal && !ctx.memory(|memory| memory.any_popup_open()) && response.has_focus() {
                     let events = terminal_events(ctx.input(|i| i.events.clone()));
@@ -2362,6 +2399,11 @@ impl eframe::App for App {
                 self.monitor
                     .update(ctx, None, &self.config.resource_monitor);
                 ctx.request_repaint();
+            }
+        }
+        for (index, pane) in self.panes.iter_mut().enumerate() {
+            if index != self.active {
+                pane.cursor_motion = None;
             }
         }
         self.terminal(ctx);

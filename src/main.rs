@@ -14,6 +14,8 @@ mod terminal_cli;
 mod timer;
 
 #[cfg(feature = "desktop")]
+mod cursor_motion;
+#[cfg(feature = "desktop")]
 mod gpu;
 #[cfg(feature = "desktop")]
 mod preview;

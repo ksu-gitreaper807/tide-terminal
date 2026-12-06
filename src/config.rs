@@ -54,7 +54,10 @@ group!(Appearance {
 group!(Cursor {
     shape: String = "application".into(),
     blink: bool = true,
-    animation: bool = true
+    animation: bool = true,
+    trail_delay_ms: u16 = 45,
+    trail_decay: [f32; 2] = [0.1, 0.4],
+    trail_min_cells: [u16; 2] = [2, 2]
 });
 group!(Tabs {
     show: String = "multiple".into(),
@@ -303,6 +306,17 @@ impl Config {
         }
         range("appearance.font_size", self.appearance.font_size, 10., 32.)?;
         range("appearance.opacity", self.appearance.opacity, 0.3, 1.)?;
+        ensure!(
+            self.cursor.trail_delay_ms <= 1000,
+            "cursor.trail_delay_ms must be at most 1000"
+        );
+        let [fast, slow] = self.cursor.trail_decay;
+        range("cursor.trail_decay minimum", fast, 0.016, 1.)?;
+        range("cursor.trail_decay maximum", slow, fast, 1.)?;
+        ensure!(
+            self.cursor.trail_min_cells.iter().all(|n| *n > 0),
+            "cursor.trail_min_cells must contain positive horizontal and vertical distances"
+        );
         range(
             "appearance.line_spacing",
             self.appearance.line_spacing,

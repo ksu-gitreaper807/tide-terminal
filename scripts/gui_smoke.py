@@ -47,6 +47,7 @@ def main():
     parser.add_argument("--eza-binary", type=Path)
     parser.add_argument("--icons-only", action="store_true")
     parser.add_argument("--preview-only", action="store_true")
+    parser.add_argument("--cursor-only", action="store_true")
     args = parser.parse_args()
     if args.backend == "wayland" and (not (args.scroll_selection_only or args.notifications_only or args.monitor_only or args.monitor_benchmark or args.preview_only) or not args.kwin_input_helper
                                       or os.environ.get("WAYLAND_DISPLAY") != "tide-qa-test"):
@@ -1230,6 +1231,73 @@ def main():
                 }
             results['gui_resource_monitor_benchmark'] = 'passed'
 
+        def check_cursor_trail():
+            import shlex
+            config = scratch / '.tide.toml'
+            saved = config.read_bytes() if config.exists() else None
+            font_size = ui_state()['preferences']['font_size']
+            fixture_size = 17 if font_size != 17 else 18
+            # Allow slow software renderers time to present several frames.
+            config.write_text(f'[appearance]\nfont_size = {fixture_size}\n'
+                              '[cursor]\nblink = false\ntrail_decay = [0.9, 1.0]\n')
+            wait(lambda: ui_state()['preferences']['font_size'] == fixture_size, 'cursor fixture options reload')
+            fixture = scratch / 'cursor-trail.py'
+            fixture.write_text(r'''
+import os, termios, tty
+mode = termios.tcgetattr(0)
+tty.setraw(0)
+try:
+    os.write(1, b'\x1b[?1049h\x1b[2J\x1b[HTRAIL READY\x1b[4;35H\x1b[?25h')
+    assert os.read(0, 1) == b'j'
+    os.write(1, b'\x1b[4;4H')
+    assert os.read(0, 1) == b'q'
+finally:
+    os.write(1, b'\x1b[?1049l')
+    termios.tcsetattr(0, termios.TCSANOW, mode)
+''')
+            index = len(records())
+            text('python3 ' + shlex.quote(str(fixture)) + '\n')
+            wait(lambda: 'TRAIL READY' in output_since(index), 'cursor fixture is ready')
+            state = ui_state()
+            left, top, right, bottom = state['ui']['terminal_cell']
+            width, height = (right - left) * state['scale'], (bottom - top) * state['scale']
+            # Inspect the otherwise empty cursor row. The start and end each
+            # occupy one cell, while the fade must span several intermediate cells.
+            crop = (round(left * state['scale']), round(top * state['scale'] + 3 * height),
+                    round(left * state['scale'] + 40 * width), round(top * state['scale'] + 4 * height))
+
+            def cursor_span(image):
+                red, green, _ = image.split()
+                return ImageChops.subtract(green, red).point(lambda x: 255 if x > 12 else 0).getbbox()
+
+            def at_column(column):
+                span = cursor_span(frame().crop(crop))
+                return span and abs(span[0] - column * width) < width and span[2] - span[0] <= width + 2
+
+            wait(lambda: at_column(34), 'cursor rests at the start of the jump')
+            time.sleep(.1)
+            code = d.keysym_to_keycode(XK.XK_j)
+            inject(d, X.KeyPress, code)
+            inject(d, X.KeyRelease, code)
+            d.sync()
+            frames = []
+            deadline = time.monotonic() + 1.4
+            while time.monotonic() < deadline:
+                frames.append(frame().crop(crop))
+                time.sleep(.01)
+            spans = [bounds[2] - bounds[0] for image in frames if (bounds := cursor_span(image))]
+            assert spans and max(spans) > 2 * width, (width, spans)
+            wait(lambda: at_column(3), 'trail fades and cursor rests at its destination')
+            key('q')
+            wait(lambda: event_after(index, lambda e: e['event'] == 'command_ended' and e['code'] == 0),
+                 'cursor fixture exits')
+            if saved is None:
+                config.unlink()
+            else:
+                config.write_bytes(saved)
+            wait(lambda: ui_state()['preferences']['font_size'] == font_size, 'cursor fixture options restored')
+            results['gui_cursor_trail_fades_after_a_jump'] = 'passed'
+
         def check_tab_memory():
             import platform
             if not sys.platform.startswith('linux') or platform.libc_ver()[0]!='glibc':
@@ -1400,6 +1468,9 @@ def main():
             if args.preview_only:
                 check_image_preview()
                 return
+            if args.cursor_only:
+                check_cursor_trail()
+                return
             if args.monitor_only or args.monitor_benchmark:
                 check_resource_monitor()
                 return
@@ -1453,6 +1524,7 @@ def main():
                 check_tab_titles()
                 check_appending()
                 check_pager()
+                check_cursor_trail()
             initial_scale = ui_state()["scale"]
             click("terminal", .15, .2)
             key("r", ("Control_L", "Shift_L"))
