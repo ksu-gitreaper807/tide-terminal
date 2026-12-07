@@ -226,7 +226,16 @@ def main():
             return origin.x, origin.y
 
         def ui_state():
-            return next((r for r in reversed(records()) if "ui" in r), {})
+            if log.exists():
+                for line in reversed(log.read_bytes().splitlines()):
+                    if b'"ui":' in line:
+                        try:
+                            state = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue  # The app may still be writing the last line.
+                        if "ui" in state:
+                            return state
+            return {}
 
         def click(name, x_fraction=.5, y_fraction=.5):
             previous = None
@@ -243,16 +252,21 @@ def main():
                 return state if time.monotonic() - stable_since >= .18 else None
             # Modal Areas settle their size/position over multiple passes.
             # Clicking an earlier layout can hit a different control.
-            state = wait(settled_control, f"settled control {name}")
-            x1, y1, x2, y2 = state["ui"][name]
-            origin_x, origin_y = content_origin()
-            pointer_scale = 1 if args.backend == "wayland" else state["scale"]
-            x = origin_x + round((x1 + (x2-x1)*x_fraction)*pointer_scale)
-            y = origin_y + round((y1 + (y2-y1)*y_fraction)*pointer_scale)
-            inject(d, X.MotionNotify, x=x, y=y)
-            # Let the compositor deliver the new pointer position before the press.
-            d.sync()
-            time.sleep(.06)
+            def position_pointer():
+                state = wait(settled_control, f"settled control {name}")
+                x1, y1, x2, y2 = state["ui"][name]
+                origin_x, origin_y = content_origin()
+                pointer_scale = 1 if args.backend == "wayland" else state["scale"]
+                x = origin_x + round((x1 + (x2-x1)*x_fraction)*pointer_scale)
+                y = origin_y + round((y1 + (y2-y1)*y_fraction)*pointer_scale)
+                inject(d, X.MotionNotify, x=x, y=y)
+                d.sync()
+                time.sleep(.06)
+                # Hover can wake an idle modal and re-center its buttons.
+                # Reposition before pressing if this frame changed the layout.
+                return ui_state().get("ui", {}).get(name) == state["ui"][name]
+
+            wait(position_pointer, f"pointer over {name}")
             inject(d, X.ButtonPress, 1)
             d.sync()
             time.sleep(.08)
@@ -1286,8 +1300,12 @@ def main():
             connect('ssh_saved_0', 'SSH · Build host',
                     ['-l', 'builder', '-p', '2222', '-i', '~/keys/build key', '--', 'build.example.org'])
             open_manager()
+            # The alias can be below the scroll area on a compact display.
+            field('ssh_query', 'work-alias')
+            wait(lambda: 'ssh_saved_0' not in ui_state().get('ui', {}), 'alias filter applied')
             connect('ssh_alias_0', 'SSH · work-alias', ['--', 'work-alias'])
             open_manager()
+            field('ssh_query', 'work')
             click('ssh_edit_0')
             field('ssh_name', 'Updated host')
             click('ssh_save')
@@ -1307,7 +1325,7 @@ def main():
             fixture_size = 17 if font_size != 17 else 18
             # Allow slow software renderers time to present several frames.
             config.write_text(f'[appearance]\nfont_size = {fixture_size}\n'
-                              '[cursor]\nblink = false\ntrail_decay = [0.9, 1.0]\n')
+                              '[cursor]\nblink = false\nshape = "beam"\ntrail_decay = [0.9, 1.0]\n')
             wait(lambda: ui_state()['preferences']['font_size'] == fixture_size, 'cursor fixture options reload')
             fixture = scratch / 'cursor-trail.py'
             fixture.write_text(r'''
@@ -1318,6 +1336,8 @@ try:
     os.write(1, b'\x1b[?1049h\x1b[2J\x1b[HTRAIL READY\x1b[4;35H\x1b[?25h')
     assert os.read(0, 1) == b'j'
     os.write(1, b'\x1b[4;4H')
+    assert os.read(0, 1) == b' '
+    os.write(1, b' ')
     assert os.read(0, 1) == b'q'
 finally:
     os.write(1, b'\x1b[?1049l')
@@ -1365,9 +1385,21 @@ finally:
             frames[0].save(args.output_dir / 'cursor-motion.gif', save_all=True,
                            append_images=frames[1:], duration=30, loop=0)
             wait(lambda: at_column(3), 'trail fades and cursor rests at its destination')
+            # A single Space advances exactly one cell. Look for both the
+            # destination beam and trailing pixels to its left in the same frame.
+            code = d.keysym_to_keycode(XK.XK_space)
+            inject(d, X.KeyPress, code)
+            inject(d, X.KeyRelease, code)
+            d.sync()
+            def space_trail_visible():
+                span = cursor_span(frame().crop(crop))
+                return span and span[0] < 3.7 * width and span[2] >= 4 * width
+            wait(space_trail_visible, 'one-cell Space trail is visible', timeout=2)
+            wait(lambda: at_column(4), 'Space advances the fixture cursor')
             key('q')
             wait(lambda: event_after(index, lambda e: e['event'] == 'command_ended' and e['code'] == 0),
                  'cursor fixture exits')
+            results['gui_space_starts_one_cell_trail'] = 'passed'
             if saved is None:
                 config.unlink()
             else:

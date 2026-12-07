@@ -49,9 +49,17 @@ unsafe extern "C" {
     fn tide_trail_frame(state: *mut std::ffi::c_void, input: &Input, output: &mut Output);
 }
 
+// A key repeat can enqueue several spaces before the next PTY snapshot.
+struct PendingSpaces {
+    from: usize,
+    end: usize,
+    pressed_at: f64,
+}
+
 pub struct Motion {
     pub grid: Grid,
     state: std::ptr::NonNull<std::ffi::c_void>,
+    pending_spaces: Option<PendingSpaces>,
     target: Rect,
     points: [Pos2; 4],
     opacity: f32,
@@ -72,18 +80,38 @@ impl Motion {
         let mut motion = Self {
             grid,
             state,
+            pending_spaces: None,
             target: cursor,
             points: [cursor.min; 4],
             opacity: 0.,
             active: false,
         };
-        motion.update(cursor, true, time, time, &Cursor::default());
+        motion.update(cursor, 0, true, time, time, &Cursor::default());
         motion
+    }
+
+    pub fn note_input(&mut self, cell: usize, space: bool, time: f64) {
+        if !space {
+            self.pending_spaces = None;
+            return;
+        }
+        let pending = self.pending_spaces.get_or_insert(PendingSpaces {
+            from: cell,
+            end: cell,
+            pressed_at: time,
+        });
+        if time - pending.pressed_at > 1. || !(pending.from..=pending.end).contains(&cell) {
+            pending.end = cell;
+        }
+        pending.from = cell;
+        pending.end += 1;
+        pending.pressed_at = time;
     }
 
     pub fn update(
         &mut self,
         cursor: Rect,
+        cell: usize,
         shown: bool,
         time: f64,
         moved_at: f64,
@@ -100,13 +128,32 @@ impl Motion {
             0
         }; // block
         let delay = f64::from(config.trail_delay_ms) / 1000.;
+        let mut threshold = config.trail_min_cells.map(i32::from);
+        if let Some(spaces) = &mut self.pending_spaces {
+            // Only animate an observed advance. A program may consume Space
+            // without moving its cursor (for example at a password prompt).
+            if !shown
+                || cell < spaces.from
+                || cell > spaces.end
+                || moved_at - spaces.pressed_at > 1.
+                || (cell == spaces.from && time - spaces.pressed_at > 1.)
+            {
+                self.pending_spaces = None;
+            } else if cell > spaces.from && time - moved_at >= delay {
+                threshold = [0, 0];
+                spaces.from = cell;
+                if cell == spaces.end {
+                    self.pending_spaces = None;
+                }
+            }
+        }
         let input = Input {
             viewport: (grid.viewport * grid.scale).into(),
             cell: (grid.cell * grid.scale).into(),
             origin: (origin.to_vec2() * grid.scale).into(),
             thickness: (cursor.size() * grid.scale).into(),
             decay: config.trail_decay,
-            threshold: config.trail_min_cells.map(i32::from),
+            threshold,
             visible: i32::from(shown),
             shape,
             delay,
@@ -199,8 +246,8 @@ mod tests {
             }
         };
         let jump = block(20, 4);
-        motion.update(jump, true, 11., 11., &config);
-        motion.update(jump, true, 11.016, 11., &config);
+        motion.update(jump, 0, true, 11., 11., &config);
+        motion.update(jump, 0, true, 11.016, 11., &config);
         check(
             &motion,
             [
@@ -210,10 +257,10 @@ mod tests {
                 (48.4283, 19.3713),
             ],
         );
-        motion.update(jump, true, 11.032, 11., &config);
+        motion.update(jump, 0, true, 11.032, 11., &config);
         let reverse = block(3, 7);
-        motion.update(reverse, true, 11.048, 11.048, &config);
-        motion.update(reverse, true, 11.064, 11.048, &config);
+        motion.update(reverse, 0, true, 11.048, 11.048, &config);
+        motion.update(reverse, 0, true, 11.064, 11.048, &config);
         check(
             &motion,
             [
@@ -223,7 +270,11 @@ mod tests {
                 (90.1739, 71.2096),
             ],
         );
-        assert!(motion.update(reverse, true, 12., 11.048, &config).is_none());
+        assert!(
+            motion
+                .update(reverse, 0, true, 12., 11.048, &config)
+                .is_none()
+        );
     }
 
     #[test]
@@ -236,16 +287,62 @@ mod tests {
         let small = block(2, 2);
         let large = block(2, 5);
         let mut motion = Motion::new(grid(), start, 0.);
-        motion.update(block(20, 4), true, 1., 1., &config);
-        motion.update(small, true, 1.02, 1.02, &config);
+        motion.update(block(20, 4), 0, true, 1., 1., &config);
+        motion.update(small, 0, true, 1.02, 1.02, &config);
         assert!(motion.target.min.distance(start.min) < 0.001);
-        assert!(motion.update(small, true, 1.07, 1.02, &config).is_none());
+        assert!(motion.update(small, 0, true, 1.07, 1.02, &config).is_none());
         assert!(motion.points[0].distance(small.right_top()) < 0.001);
-        motion.update(large, true, 1.08, 1.08, &config);
+        motion.update(large, 0, true, 1.08, 1.08, &config);
         assert_eq!(
-            motion.update(large, true, 1.13, 1.08, &config),
+            motion.update(large, 0, true, 1.13, 1.08, &config),
             Some(Duration::ZERO)
         );
+    }
+
+    #[test]
+    fn space_starts_short_trails_after_dwell_including_key_repeat() {
+        let mut motion = Motion::new(grid(), block(0, 0), 10.);
+        let config = Cursor::default();
+        motion.note_input(0, true, 11.);
+        motion.note_input(0, true, 11.);
+        motion.update(block(0, 0), 0, true, 11.02, 10., &config);
+        assert!(!motion.active);
+        motion.update(block(2, 0), 2, true, 11.03, 11.03, &config);
+        assert!(!motion.active);
+        motion.update(block(2, 0), 2, true, 11.046, 11.03, &config);
+        assert!(motion.active);
+        assert!(motion.pending_spaces.is_none());
+        motion.update(block(2, 0), 2, true, 12., 11.03, &config);
+        motion.note_input(2, true, 12.);
+        motion.update(block(3, 0), 3, true, 12.016, 12., &config);
+        assert!(motion.active);
+    }
+
+    #[test]
+    fn unacknowledged_space_does_not_bypass_threshold_for_other_moves() {
+        let config = Cursor::default();
+        for (cancel, elapsed, col, shown) in [
+            (true, 0.02, 1, true),   // another key, paste or IME commit
+            (false, 1.5, 1, true),   // late program output
+            (false, 0.02, 2, true),  // unrelated jump
+            (false, 0.02, 1, false), // hidden cursor
+        ] {
+            let mut motion = Motion::new(grid(), block(0, 0), 10.);
+            motion.note_input(0, true, 11.);
+            if cancel {
+                motion.note_input(0, false, 11.01);
+            }
+            motion.update(
+                block(col, 0),
+                col,
+                shown,
+                11.01 + elapsed,
+                11. + elapsed,
+                &config,
+            );
+            assert!(!motion.active);
+            assert!(motion.pending_spaces.is_none());
+        }
     }
 
     #[test]
@@ -258,8 +355,8 @@ mod tests {
             let start = Rect::from_min_size(Pos2::ZERO, size);
             let target = start.translate(delta);
             let mut motion = Motion::new(grid(), start, 0.);
-            motion.update(target, true, 1., 1., &config);
-            motion.update(target, true, 1.016, 1., &config);
+            motion.update(target, 0, true, 1., 1., &config);
+            motion.update(target, 0, true, 1.016, 1., &config);
             let bounds = Rect::from_points(&motion.points);
             if delta.x == 0. {
                 assert!((bounds.width() - size.x).abs() < 0.001);
@@ -267,9 +364,9 @@ mod tests {
                 assert!((bounds.height() - size.y).abs() < 0.001);
             }
             assert!(motion.active);
-            motion.update(target, false, 1.032, 1., &config);
+            motion.update(target, 0, false, 1.032, 1., &config);
             assert!(motion.opacity < 1. && motion.opacity > 0.);
-            assert!(motion.update(target, false, 2., 1., &config).is_none());
+            assert!(motion.update(target, 0, false, 2., 1., &config).is_none());
             assert_eq!(motion.opacity, 0.);
         }
     }

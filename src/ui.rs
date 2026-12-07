@@ -2163,6 +2163,7 @@ impl App {
                         );
                     }
                 }
+                let cursor_index = view.cursor.0.max(0) as usize * view.cols + view.cursor.1;
                 if view.cursor.0 >= 0
                     && view.cursor.0 < rows as i32
                     && view.offset == 0
@@ -2207,6 +2208,7 @@ impl App {
                         }
                         if let Some(delay) = motion.update(
                             cursor_rect,
+                            cursor_index,
                             shown,
                             time,
                             time - view.cursor_age.as_secs_f64(),
@@ -2241,6 +2243,14 @@ impl App {
                 }
                 if !modal && !ctx.memory(|memory| memory.any_popup_open()) && response.has_focus() {
                     let events = terminal_events(ctx.input(|i| i.events.clone()));
+                    let time = ctx.input(|i| i.time);
+                    let mut send_input = |bytes: Vec<u8>, space: bool| {
+                        if p.session.write(bytes).is_ok()
+                            && let Some(motion) = &mut p.cursor_motion
+                        {
+                            motion.note_input(cursor_index, space, time);
+                        }
+                    };
                     for event in events {
                         match event {
                             egui::Event::Copy => {
@@ -2249,11 +2259,12 @@ impl App {
                                 }
                             }
                             egui::Event::Paste(text) => {
-                                let _ = p.session.write(paste(&text, view.mode));
+                                send_input(paste(&text, view.mode), false);
                                 self.last_interaction = Instant::now();
                             }
                             egui::Event::Text(text) => {
-                                let _ = p.session.write(text.into_bytes());
+                                let space = text == " ";
+                                send_input(text.into_bytes(), space);
                                 self.last_interaction = Instant::now();
                             }
                             egui::Event::Key {
@@ -2269,12 +2280,12 @@ impl App {
                                     continue;
                                 }
                                 if let Some(bytes) = key_bytes(key, modifiers, view.mode) {
-                                    let _ = p.session.write(bytes);
+                                    send_input(bytes, false);
                                     self.last_interaction = Instant::now();
                                 }
                             }
                             egui::Event::Ime(egui::ImeEvent::Commit(text)) => {
-                                let _ = p.session.write(text.into_bytes());
+                                send_input(text.into_bytes(), false);
                             }
                             egui::Event::WindowFocused(focused)
                                 if view.mode.contains(TermMode::FOCUS_IN_OUT) =>
