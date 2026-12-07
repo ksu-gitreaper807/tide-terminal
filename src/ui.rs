@@ -2641,6 +2641,37 @@ fn terminal_events(events: Vec<egui::Event>) -> Vec<egui::Event> {
     let mut events = events.into_iter().peekable();
     let mut terminal = Vec::new();
     while let Some(event) = events.next() {
+        // A Meta-letter is a terminal command (Fish uses Meta-B/F for
+        // word movement). The window backend may also report its typed letter.
+        if let egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } = &event
+            && modifiers.alt
+            && !modifiers.ctrl
+            && !modifiers.command
+            && !modifiers.mac_cmd
+            && (Key::A..=Key::Z).contains(key)
+        {
+            let letter = key.name();
+            let text = match events.peek() {
+                Some(egui::Event::Text(text)) if text.eq_ignore_ascii_case(letter) => {
+                    let text = text.clone();
+                    events.next();
+                    Some(text)
+                }
+                // Preserve characters produced by an alternate keyboard layout.
+                Some(egui::Event::Text(_)) => None,
+                _ if modifiers.shift => Some(letter.to_owned()),
+                _ => Some(letter.to_ascii_lowercase()),
+            };
+            if let Some(text) = text {
+                terminal.push(egui::Event::Text(format!("\x1b{text}")));
+                continue;
+            }
+        }
         let clipboard_shortcut = match (&event, events.peek()) {
             (
                 egui::Event::Copy,
@@ -3088,6 +3119,30 @@ mod tests {
         ]);
         assert!(matches!(&events[0], egui::Event::Paste(text) if text == "pasted once"));
         assert_eq!(terminal_events(vec![egui::Event::Copy]).len(), 1);
+    }
+
+    #[test]
+    fn meta_word_keys_reach_the_terminal_once_with_or_without_a_text_event() {
+        let alt = |key| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::ALT,
+        };
+        for (key, letter) in [(Key::B, "b"), (Key::F, "f")] {
+            for events in [
+                vec![alt(key)],
+                vec![alt(key), egui::Event::Text(letter.into())],
+            ] {
+                assert_eq!(
+                    terminal_events(events),
+                    [egui::Event::Text(format!("\x1b{letter}"))]
+                );
+            }
+        }
+        let layout_text = vec![alt(Key::Q), egui::Event::Text("@".into())];
+        assert_eq!(terminal_events(layout_text.clone()), layout_text);
     }
 
     #[test]
